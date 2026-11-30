@@ -8,22 +8,23 @@ type Props = FinancePageProps & { payments: { studentId: string; success: string
 type DisplayPaymentRow = PaymentRow & { stateLabel: string; requiresVerification: boolean };
 const searchPayment = (row: DisplayPaymentRow) => `${paymentSearchText(row)} ${row.stateLabel}`;
 const columns: FinanceColumn<DisplayPaymentRow>[] = [
-    { key: 'reference', label: 'Comprobante', value: (row) => row.reference, render: (row) => <a href={row.url}>{row.reference || 'Ver comprobante'}</a>, className: 'finance-receipt' },
+    { key: 'reference', label: 'Comprobante', value: (row) => row.reference, render: (row) => row.pending ? null : <a href={row.url}>{row.reference || 'Ver comprobante'}</a>, className: 'finance-receipt' },
     { key: 'method', label: 'Forma de pago', value: (row) => row.method, render: (row) => row.method || '—', className: 'finance-description' },
+    { key: 'state', label: 'Estado', value: (row) => row.stateLabel, render: (row) => <span className={`finance-state ${row.pending || row.requiresVerification ? 'is-today' : 'is-paid'}`}>{row.stateLabel}</span>, className: 'finance-status finance-payment-status' },
     { key: 'amount', label: 'Importe', value: (row) => row.amount, render: (row) => <strong>{formatFinanceMoney(row.amount)}</strong>, className: 'finance-money' },
     { key: 'date', label: 'Fecha', value: (row) => row.date ? Date.parse(row.date) : 0, render: (row) => <EureHumanDate value={row.date} />, className: 'finance-payment-date' },
-    { key: 'state', label: 'Estado', value: (row) => row.stateLabel, render: (row) => <span className={`finance-state ${row.pending || row.requiresVerification ? 'is-today' : 'is-paid'}`}>{row.stateLabel}</span>, className: 'finance-status finance-payment-status' },
     { key: 'download', label: 'Descarga', value: () => '', sortable: false, render: (row) => !row.pending && <a className="finance-download" href={row.url} aria-label={`Descargar comprobante ${row.reference}`}><FileDown size={18} />PDF</a>, className: 'finance-download-cell' },
 ];
 export default function Payments(props: Props) {
     const { payments } = props;
     const rows: DisplayPaymentRow[] = payments.rows.map((row) => {
-        const requiresVerification = /\bPENDIENTE\b/i.test(row.reference);
+        const requiresVerification = row.pending || /\bPENDIENTE\b/i.test(row.reference);
         return {
             ...row,
-            reference: requiresVerification ? row.reference.replace(/\bPENDIENTE\b/gi, '').replace(/\s+/g, ' ').trim() : row.reference,
+            pending: requiresVerification,
+            reference: requiresVerification ? '' : row.reference,
             requiresVerification,
-            stateLabel: requiresVerification ? 'SUJETO A VERIFICACION' : row.pending ? 'Pendiente' : 'Confirmado',
+            stateLabel: requiresVerification ? 'SUJETO A VERIFICACION' : 'Confirmado',
         };
     });
     return <FamilyFinanceFrame props={props} studentId={payments.studentId} section="payments">
