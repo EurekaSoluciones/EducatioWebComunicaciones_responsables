@@ -98,13 +98,9 @@ class SupervielleWebhookProcessor
             if ($publication->needs_review) {
                 return $this->review($publication, 'manual_review_required');
             }
-            if ($publication->status === 'IMPUTADO') {
-                $this->update($publication, ['last_error' => null, 'next_check_at' => null]);
-
-                return 'already_posted';
-            }
             if (! in_array($payment['bank_status'], [1, 2], true)) {
-                $this->update($publication, ['last_error' => null, 'next_check_at' => now()->addMinutes(5)]);
+                $this->update($publication, ['last_error' => null,
+                    'next_check_at' => $publication->status === 'IMPUTADO' ? null : now()->addMinutes(5)]);
 
                 return 'pending';
             }
@@ -114,20 +110,21 @@ class SupervielleWebhookProcessor
             return DB::transaction(function () use ($publication, $payment, &$stage) {
                 $current = DB::table('web_supervielle_publications')->where('attempt_id', $publication->attempt_id)
                     ->lockForUpdate()->first();
-                if ($current?->status === 'IMPUTADO') {
-                    return 'already_posted';
-                }
                 if (! $current || $current->needs_review || $current->payment_id !== $payment['payment_id']
                     || (int) $current->bank_status !== $payment['bank_status']
                     || $this->amount($current->paid_amount) !== $payment['amount']) {
                     throw new RuntimeException('Los datos del pago cambiaron durante su procesamiento.');
                 }
+                $alreadyPosted = $current->status === 'IMPUTADO';
                 $stage = 'stored_procedure';
+                // Even IMPUTADO calls the idempotent SP with the original UUID. Never undo the marker.
                 $this->poster->post($current, $payment);
                 $stage = 'posting_marker';
-                $this->update($current, ['status' => 'IMPUTADO', 'posted_at' => now(), 'last_error' => null, 'next_check_at' => null]);
+                $this->update($current, ['status' => 'IMPUTADO',
+                    'posted_at' => $alreadyPosted ? $current->posted_at : now(),
+                    'last_error' => null, 'next_check_at' => null]);
 
-                return 'posted';
+                return $alreadyPosted ? 'already_posted' : 'posted';
             });
         } catch (Throwable $exception) {
             if ($publication !== null) {

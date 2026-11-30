@@ -114,14 +114,14 @@ class SupervielleWebhookTest extends TestCase
         ]);
     }
 
-    public function test_repeated_notifications_and_credited_transition_post_once(): void
+    public function test_repeated_notifications_and_credited_transition_call_sp_each_time_but_insert_once(): void
     {
         $this->fakeBank($this->bankState(), $this->bankState(), $this->bankState(2));
         foreach (['posted', 'already_posted', 'already_posted'] as $result) {
             $this->getJson($this->endpoint())->assertOk()->assertJsonPath('result', $result);
         }
         $this->assertSame(1, DB::table('fake_receipts')->count());
-        $this->assertSame([self::ATTEMPT], $this->poster->uuids);
+        $this->assertSame([self::ATTEMPT, self::ATTEMPT, self::ATTEMPT], $this->poster->uuids);
         $this->assertFalse(Schema::hasTable('web_supervielle_payments'));
         $this->assertSame('IMPUTADO', $this->record()->status);
         $this->assertSame(2, $this->record()->bank_status);
@@ -153,8 +153,56 @@ class SupervielleWebhookTest extends TestCase
         $this->assertNull($this->record()->last_error);
 
         $this->getJson($this->endpoint())->assertOk()->assertJsonPath('result', 'already_posted');
-        $this->assertSame([self::ATTEMPT], $this->poster->uuids);
+        $this->assertSame([self::ATTEMPT, self::ATTEMPT], $this->poster->uuids);
         $this->assertSame(1, DB::table('fake_receipts')->count());
+    }
+
+    public function test_repeated_sp_failure_does_not_revert_imputado_or_replace_original_posted_at(): void
+    {
+        $this->fakeBank($this->bankState(), $this->bankState(), $this->bankState(2));
+        $this->getJson($this->endpoint())->assertOk()->assertJsonPath('result', 'posted');
+        $postedAt = $this->record()->posted_at;
+        $this->travel(20)->minutes();
+        $this->poster->failBefore = true;
+        $this->getJson($this->endpoint())->assertOk()->assertJsonPath('result', 'processing_failed');
+        $this->assertSame('IMPUTADO', $this->record()->status);
+        $this->assertSame($postedAt, $this->record()->posted_at);
+        $this->assertSame('stored_procedure: RuntimeException', $this->record()->last_error);
+        $this->assertSame(1, DB::table('fake_receipts')->count());
+        $this->poster->failBefore = false;
+        $this->getJson($this->endpoint())->assertOk()->assertJsonPath('result', 'already_posted');
+        $this->assertSame('IMPUTADO', $this->record()->status);
+        $this->assertSame($postedAt, $this->record()->posted_at);
+        $this->assertNull($this->record()->last_error);
+        $this->assertSame([self::ATTEMPT, self::ATTEMPT, self::ATTEMPT], $this->poster->uuids);
+        $this->assertSame(1, DB::table('fake_receipts')->count());
+    }
+
+    public function test_imputado_marker_does_not_prevent_sp_from_recovering_a_missing_receipt(): void
+    {
+        $this->fakeBank($this->bankState(), $this->bankState());
+        $this->getJson($this->endpoint())->assertOk()->assertJsonPath('result', 'posted');
+        $postedAt = $this->record()->posted_at;
+        // Deliberately inconsistent fixture, only in the isolated in-memory test database.
+        DB::table('fake_receipts')->delete();
+        $this->travel(20)->minutes();
+        $this->getJson($this->endpoint())->assertOk()->assertJsonPath('result', 'already_posted');
+        $this->assertSame([self::ATTEMPT, self::ATTEMPT], $this->poster->uuids);
+        $this->assertSame(1, DB::table('fake_receipts')->count());
+        $this->assertSame('IMPUTADO', $this->record()->status);
+        $this->assertSame($postedAt, $this->record()->posted_at);
+    }
+
+    public function test_bank_pending_after_posting_does_not_call_sp_or_revert_imputado(): void
+    {
+        $this->fakeBank($this->bankState(), $this->bankState(3));
+        $this->getJson($this->endpoint())->assertOk()->assertJsonPath('result', 'posted');
+        $postedAt = $this->record()->posted_at;
+        $this->getJson($this->endpoint())->assertOk()->assertJsonPath('result', 'pending');
+        $this->assertSame([self::ATTEMPT], $this->poster->uuids);
+        $this->assertSame('IMPUTADO', $this->record()->status);
+        $this->assertSame($postedAt, $this->record()->posted_at);
+        $this->assertNull($this->record()->next_check_at);
     }
 
     public function test_pending_and_empty_responses_stay_pending_then_approved_posts_even_after_due_date(): void

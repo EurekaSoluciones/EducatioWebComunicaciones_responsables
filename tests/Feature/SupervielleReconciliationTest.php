@@ -36,6 +36,7 @@ class SupervielleReconciliationTest extends TestCase
         SupervielleTestSchema::create();
         Schema::create('fake_receipts', function (Blueprint $table) {
             $table->string('uuid');
+            $table->string('student_id');
             $table->string('amount');
         });
         $this->travelTo(CarbonImmutable::parse('2026-11-30T13:40:00-03:00'));
@@ -74,7 +75,12 @@ class SupervielleReconciliationTest extends TestCase
                 throw new \RuntimeException('PRIVATE SQL failure');
             }
             $this->posted[] = $publication->attempt_id;
-            DB::table('fake_receipts')->insert(['uuid' => $publication->attempt_id, 'amount' => $payment['amount']]);
+            // Mirror the supplied SP's student/UUID lookup rather than assuming a unique constraint.
+            if (! DB::table('fake_receipts')->where('student_id', $publication->student_id)
+                ->where('uuid', 'like', '%'.$publication->attempt_id.'%')->exists()) {
+                DB::table('fake_receipts')->insert(['uuid' => $publication->attempt_id,
+                    'student_id' => $publication->student_id, 'amount' => $payment['amount']]);
+            }
         });
     }
 
@@ -126,7 +132,7 @@ class SupervielleReconciliationTest extends TestCase
         });
         $this->artisan('supervielle:conciliar')->assertSuccessful();
         $this->getJson(route('supervielle.webhook', ['hash' => self::HASH]))->assertOk()->assertJsonPath('result', 'already_posted');
-        $this->assertCount(2, $this->posted);
+        $this->assertCount(5, $this->posted);
         $this->assertSame(2, DB::table('fake_receipts')->count());
     }
 
@@ -190,7 +196,8 @@ class SupervielleReconciliationTest extends TestCase
         $this->assertCount(1, $this->posted);
         $this->failPage = null;
         $this->artisan('supervielle:conciliar')->assertSuccessful();
-        $this->assertCount(2, $this->posted);
+        $this->assertCount(3, $this->posted);
+        $this->assertSame(2, DB::table('fake_receipts')->count());
     }
 
     public function test_invalid_unknown_and_wrong_identity_rows_never_post_but_do_not_block_valid_payments(): void
