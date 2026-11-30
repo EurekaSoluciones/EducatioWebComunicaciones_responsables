@@ -210,6 +210,81 @@ trait TestsSuperviellePayments
         $this->assertStringNotContainsString('test-secret', $this->inertiaHome($location)->getContent());
     }
 
+    public function test_supervielle_return_shows_existing_link_and_resumes_without_republishing(): void
+    {
+        $this->supervielleSettings();
+        $url = $this->fakeSupervielleSuccess();
+        $location = $this->prepareSupervielle();
+        $this->post($location)->assertRedirect($url);
+        $this->inertiaHome($location)->assertOk()
+            ->assertJsonPath('props.payment.published', true)
+            ->assertJsonPath('props.payment.paymentStatus', 'pending')
+            ->assertJsonPath('props.payment.paymentsUrl', route('pagos.indexA', 11))
+            ->assertJsonPath('props.payment.canContinue', true);
+        $this->post($location)->assertRedirect($url);
+        $this->assertSame(1, DB::table('web_supervielle_publications')->count());
+        Http::assertSentCount(2);
+    }
+
+    public function test_supervielle_return_reads_verified_status_and_blocks_reopening_paid_or_reviewed_links(): void
+    {
+        $this->supervielleSettings();
+        $url = $this->fakeSupervielleSuccess();
+        $location = $this->prepareSupervielle();
+        $this->post($location)->assertRedirect($url);
+        foreach ([
+            ['PENDIENTE', 1, false, 'processing'],
+            ['PENDIENTE', 2, false, 'processing'],
+            ['IMPUTADO', 1, false, 'recorded'],
+            ['IMPUTADO', 4, true, 'review'],
+        ] as [$status, $bankStatus, $review, $expected]) {
+            DB::table('web_supervielle_publications')->update([
+                'status' => $status, 'bank_status' => $bankStatus, 'needs_review' => $review,
+            ]);
+            $this->inertiaHome($location)->assertOk()
+                ->assertJsonPath('props.payment.published', true)
+                ->assertJsonPath('props.payment.paymentStatus', $expected)
+                ->assertJsonPath('props.payment.canContinue', false);
+            // A stale page's POST must also stay on the site's status page.
+            $this->post($location)->assertRedirect($location);
+        }
+        Http::assertSentCount(2);
+    }
+
+    public function test_supervielle_return_with_unavailable_ledger_does_not_reopen_bank(): void
+    {
+        $this->supervielleSettings();
+        $url = $this->fakeSupervielleSuccess();
+        $location = $this->prepareSupervielle();
+        $this->post($location)->assertRedirect($url);
+        DB::table('web_supervielle_publications')->delete();
+        foreach ([false, true] as $dropTable) {
+            if ($dropTable) {
+                Schema::drop('web_supervielle_publications');
+            }
+            $this->inertiaHome($location)->assertOk()
+                ->assertJsonPath('props.payment.paymentStatus', 'unavailable')
+                ->assertJsonPath('props.payment.canContinue', false);
+            $this->post($location)->assertRedirect($location);
+        }
+        Http::assertSentCount(2);
+    }
+
+    public function test_supervielle_expired_published_link_still_shows_return_options_without_resuming(): void
+    {
+        $this->supervielleSettings();
+        $url = $this->fakeSupervielleSuccess();
+        $location = $this->prepareSupervielle();
+        $this->post($location)->assertRedirect($url);
+        $this->travelTo(Carbon::parse('2026-11-06 12:00:00', 'America/Argentina/Buenos_Aires'));
+        $this->inertiaHome($location)->assertOk()
+            ->assertJsonPath('props.payment.published', true)
+            ->assertJsonPath('props.payment.canContinue', false)
+            ->assertJsonPath('props.payment.error', 'El enlace venció. Si ya pagaste, revisá Mis pagos antes de generar otro enlace.');
+        $this->post($location)->assertRedirect($location);
+        Http::assertSentCount(2);
+    }
+
     public function test_supervielle_authorizes_institution_student_user_and_current_relationship(): void
     {
         $this->supervielleSettings();

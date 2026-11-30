@@ -15,6 +15,7 @@
 .finance-table .finance-date { width: 124px; }.finance-table .finance-money { width: 135px; text-align: right; font-variant-numeric: tabular-nums; }
 .finance-table .finance-description { white-space: normal; overflow-wrap: anywhere; }.finance-table .finance-status { width: 120px; text-align: center; }
 .finance-state { display: inline-flex; border-radius: 5px; padding: 3px 7px; font-size: 11px; background: var(--eure-surface-muted); color: var(--eure-muted); }
+.finance-table .finance-payment-status { width: 170px; white-space: normal; }
 .finance-state.is-paid { background: var(--eure-success-soft); color: var(--eure-success); }.finance-state.is-overdue { background: var(--eure-danger-soft); color: var(--eure-danger); }.finance-state.is-today { background: var(--eure-warning-soft); color: var(--eure-warning); }.finance-state.is-month { background: var(--eure-info-soft); color: var(--eure-info); }
 .finance-table .finance-receipt { width: 180px; white-space: normal; overflow-wrap: anywhere; }.finance-table .finance-payment-date { width: 165px; }.finance-table .finance-download-cell { width: 85px; text-align: center; }
 .finance-receipt a, .finance-download { color: var(--eure-primary-text); text-underline-offset: 3px; }.finance-download { display: inline-flex; gap: 4px; align-items: center; font-size: 12px; }
@@ -29,6 +30,8 @@
 .finance-payment-details .finance-payment-amount { font-size: 28px; font-variant-numeric: tabular-nums; }
 .finance-payment-confirm p { font-size: 13px; }
 .finance-payment-confirm form { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 24px; }
+.finance-payment-resume { border: 0; padding: 8px 0; background: none; color: var(--eure-primary-text); font: inherit; font-size: 13px; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.finance-payment-resume:disabled { opacity: .6; cursor: wait; }
 @media (max-width: 700px) {
     .finance-heading { flex-wrap: wrap; }.finance-heading .eure-avatar { width: 58px; height: 58px; }.finance-heading h1 { font-size: 20px; }.finance-back { width: 100%; margin-left: 0; }
     .finance-summary dl { grid-template-columns: 1fr; gap: 12px; }.finance-summary dl > div { border: 0; border-top: 1px solid var(--eure-border); padding: 12px 0 0; }.finance-summary dl > div:first-child { padding: 0; }.finance-summary dd { font-size: 24px; }

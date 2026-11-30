@@ -136,6 +136,14 @@ No se rechaza una publicación por estar vencida: el pago pudo hacerse antes y a
 
 El medio de pago `id_medio_pago=0` (`ModoQrPct`) también es válido: fue observado en una respuesta real de APIBANK el 30 de noviembre de 2026, aunque no figuraba entre los valores 1, 2 y 3 del manual usado inicialmente. Su estado aprobado/acreditado y los demás datos se verifican igual. Una publicación que falló por este valor puede reprocesarse con el mismo hash después de actualizar el código; no hace falta generar otro botón ni volver a pagar. La regresión local cubre la recuperación del pendiente y la duplicación del aviso sin otro recibo, con banco y SP simulados.
 
+### Volver desde el banco
+
+Después de publicar, la pantalla del intento muestra «Ya generaste un enlace de pago», con **Ver mis pagos**, **Volver a cuenta corriente** y, si corresponde, **Retomar el pago**. Esta última opción reutiliza el enlace existente; no crea otra publicación. Se actualizan los datos al montar la pantalla y al restaurarla desde la caché de navegación del navegador, bloqueando la continuación mientras se consulta o si falla la actualización.
+
+El estado se lee de nuestra tabla, sin consultar APIBANK desde esta pantalla: `IMPUTADO` se presenta como pago registrado (consultar su estado en Mis pagos); aprobado/acreditado todavía pendiente se presenta como registro en proceso; una revisión requiere contactar a la institución. Estos casos, la falta de acceso al registro y el vencimiento impiden retomar el pago. El POST también verifica el estado para cubrir formularios viejos. Si aún no hay confirmación, se advierte que puede demorar y que se revisen los pagos antes de intentarlo nuevamente. Volver del banco nunca se interpreta como pago exitoso.
+
+Se conserva la autorización por usuario/alumno y los logins de prueba. No se envían emails/SMS. Este cambio no agrega barrido ni modifica la duración existente del intento en caché: cuando deja de estar disponible, la ruta conserva su respuesta 410.
+
 ### Stored procedure e idempotencia
 
 Firma aportada por el usuario:
