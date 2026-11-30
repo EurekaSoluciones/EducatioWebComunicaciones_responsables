@@ -24,6 +24,7 @@ file_put_contents($log, json_encode([
     'authorization' => $_SERVER['HTTP_AUTHORIZATION'] ?? '',
     'ibm_client_id' => $_SERVER['HTTP_X_IBM_CLIENT_ID'] ?? '',
     'body' => $body,
+    'query' => $_GET,
 ]).PHP_EOL, FILE_APPEND | LOCK_EX);
 header('Content-Type: application/json');
 if ($path === '/token') {
@@ -56,6 +57,41 @@ if (preg_match('~/publication/(success|status-refresh)/([0-9a-f-]+)/estado$~', $
         'pagos' => [['id_pago' => 456, 'id_estado_pago' => 1, 'id_medio_pago' => 2,
             'importe' => 1234.50, 'fecha' => '2026-11-04T12:00:00.000']],
     ]);
+
+    return;
+}
+if (str_starts_with($path, '/payments/')) {
+    $scenario = basename($path);
+    if ($scenario === 'refresh' && ! array_filter($previous, fn ($row) => json_decode($row, true)['path'] === $path)) {
+        http_response_code(401);
+        echo '{}';
+
+        return;
+    }
+    if ($scenario === 'server-error') {
+        http_response_code(503);
+        echo '{"private":"upstream error"}';
+
+        return;
+    }
+    if ($scenario === 'redirect') {
+        header('Location: /unexpected', true, 302);
+
+        return;
+    }
+    if ($scenario === 'timeout') {
+        sleep(2);
+    }
+    if ($scenario === 'malformed') {
+        echo '{}';
+
+        return;
+    }
+    echo json_encode((int) ($_GET['page'] ?? 1) > 1 ? [] : [[
+        'id_pago' => 456, 'hash_publicacion' => '11111111-1111-4111-8111-111111111111',
+        'fecha_pago' => '2026-11-30T13:37:05', 'id_estado_pago' => 1, 'id_medio_pago' => 0,
+        'importe' => 22.00, 'identificadores' => ['cod_alumno|11', 'uuid|e7ebc978-9571-46bf-bcbb-541dfc489d3a'],
+    ]]);
 
     return;
 }

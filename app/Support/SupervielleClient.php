@@ -126,6 +126,56 @@ class SupervielleClient
         throw new SupervielleException('No pudimos consultar el estado en Supervielle.');
     }
 
+    public function paymentsPage(string $from, string $until, int $page = 1, int $count = 50): array
+    {
+        $this->validateConfiguration();
+        foreach ([$from, $until] as $date) {
+            if (! preg_match('/\A(\d{4})-(\d{2})-(\d{2})\z/', $date, $parts)
+                || ! checkdate((int) $parts[2], (int) $parts[3], (int) $parts[1])) {
+                throw new SupervielleException('Fecha de consulta de pagos inválida.');
+            }
+        }
+        if ($from > $until || $page < 1 || $count < 1 || $count > 100) {
+            throw new SupervielleException('Rango o página de consulta de pagos inválidos.');
+        }
+        $url = config('supervielle.payments_url');
+        if (blank($url)) {
+            $url = preg_replace('~/publicaciones/publicacion/?$~', '/rendiciones/pagos', config('supervielle.publication_url'), 1, $replacements);
+            if ($replacements !== 1) {
+                throw new SupervielleException('Configurá EURE_SUPERVIELLE_PAGOS_URL para consultar las rendiciones.');
+            }
+        }
+        $localTest = app()->environment('testing') && parse_url($url, PHP_URL_HOST) === '127.0.0.1';
+        if (! filter_var($url, FILTER_VALIDATE_URL) || (! $localTest && parse_url($url, PHP_URL_SCHEME) !== 'https')) {
+            throw new SupervielleException('La URL de consulta de pagos no es válida.');
+        }
+        for ($try = 0; $try < 2; $try++) {
+            $token = $this->token(config('supervielle.payments_scope'));
+            try {
+                $response = $this->http()->asJson()->withToken($token)->withHeaders(array_filter([
+                    'X-Ibm-Client-Id' => config('supervielle.ibm_client_id'),
+                    'X-Forwarded-Host' => config('supervielle.forwarded_host'),
+                    'X-Forwarded-For' => config('supervielle.forwarded_for'),
+                ]))->get($url, ['fecha_desde' => $from, 'fecha_hasta' => $until, 'page' => $page, 'count' => $count]);
+            } catch (Throwable) {
+                throw new SupervielleException('No pudimos consultar las rendiciones de Supervielle.');
+            }
+            if ($response->status() === 401 && $try === 0) {
+                continue;
+            }
+            // The documented root is an array, not a wrapper or an empty JSON object.
+            $data = json_decode($response->body(), true, 512, JSON_BIGINT_AS_STRING);
+            if ($response->status() !== 200 || ! is_array(json_decode($response->body()))
+                || ! is_array($data) || ! array_is_list($data)) {
+                throw new SupervielleException('Supervielle no devolvió una lista de pagos válida.', false,
+                    ['stage' => 'payments_query', 'http_status' => $response->status()]);
+            }
+
+            return $data;
+        }
+        throw new SupervielleException('No pudimos consultar las rendiciones de Supervielle.');
+    }
+
     private function token(?string $scope = null): string
     {
         $diagnostics = ['stage' => 'token'];

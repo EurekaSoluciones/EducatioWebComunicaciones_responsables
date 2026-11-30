@@ -12,6 +12,10 @@ return [
     'webhook_enabled' => env('EURE_SUPERVIELLE_WEBHOOK_ENABLED', false),
     'webhook_log_only' => env('EURE_SUPERVIELLE_WEBHOOK_LOG_ONLY', false),
     'consult_scope' => env('EURE_SUPERVIELLE_CONSULT_SCOPE', 'boton-pago.consultar'),
+    'reconciliation_enabled' => env('EURE_SUPERVIELLE_BARRIDO_ENABLED', false),
+    // When omitted, derive /rendiciones/pagos from the configured publication endpoint.
+    'payments_url' => env('EURE_SUPERVIELLE_PAGOS_URL'),
+    'payments_scope' => env('EURE_SUPERVIELLE_PAGOS_SCOPE', 'boton-pago.consultar'),
     'token_url' => env('EURE_SUPERVIELLE_TOKEN_URL'),
     'publication_url' => env('EURE_SUPERVIELLE_PUBLICACION_URL'),
     'username' => env('EURE_SUPERVIELLE_USERNAME'),

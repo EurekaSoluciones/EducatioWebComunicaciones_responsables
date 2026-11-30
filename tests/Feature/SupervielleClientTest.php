@@ -105,6 +105,38 @@ class SupervielleClientTest extends TestCase
         $this->assertArrayNotHasKey('celular', $calls[1]['body']);
     }
 
+    public function test_real_http_renditions_query_dates_pages_headers_and_consult_scope(): void
+    {
+        config(['supervielle.payments_url' => $this->baseUrl.'/payments/refresh', 'supervielle.payments_scope' => 'boton-pago.consultar']);
+        $client = app(SupervielleClient::class);
+        $rows = $client->paymentsPage('2026-11-27', '2026-11-30');
+        $this->assertSame(456, $rows[0]['id_pago']);
+        $this->assertSame('2026-11-30T13:37:05', $rows[0]['fecha_pago']);
+        $this->assertSame([], $client->paymentsPage('2026-11-27', '2026-11-30', 2));
+        $calls = $this->calls();
+        $this->assertSame(['/token', '/payments/refresh', '/token', '/payments/refresh', '/token', '/payments/refresh'], array_column($calls, 'path'));
+        $this->assertSame('boton-pago.consultar', $calls[0]['body']['scope']);
+        $this->assertSame('GET', $calls[1]['method']);
+        $this->assertSame('Bearer local-test-token', $calls[1]['authorization']);
+        $this->assertSame('fake-ibm', $calls[1]['ibm_client_id']);
+        $this->assertSame(['fecha_desde' => '2026-11-27', 'fecha_hasta' => '2026-11-30', 'page' => '2', 'count' => '50'], $calls[5]['query']);
+        $this->assertNull($calls[1]['body']);
+    }
+
+    public function test_real_http_renditions_failures_are_not_treated_as_empty_success(): void
+    {
+        foreach (['malformed', 'server-error', 'redirect', 'timeout'] as $scenario) {
+            config(['supervielle.payments_url' => $this->baseUrl.'/payments/'.$scenario]);
+            try {
+                app(SupervielleClient::class)->paymentsPage('2026-11-27', '2026-11-30');
+                $this->fail('Invalid rendition response must fail: '.$scenario);
+            } catch (SupervielleException $exception) {
+                $this->assertStringNotContainsString('private', $exception->getMessage());
+            }
+        }
+        $this->assertNotContains('/unexpected', array_column($this->calls(), 'path'));
+    }
+
     public function test_noncanonical_agreement_is_rejected_before_any_bank_request(): void
     {
         foreach (['0012345', '0', '-123', '+123', '123abc', '123.0', ' 123 ', PHP_INT_MAX.'0'] as $agreement) {

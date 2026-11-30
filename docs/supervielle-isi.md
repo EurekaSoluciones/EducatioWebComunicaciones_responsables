@@ -144,7 +144,7 @@ El estado se lee de nuestra tabla, sin consultar APIBANK desde esta pantalla: `I
 
 Si el pago está `IMPUTADO` y sin revisión, al regresar se reemplaza la pantalla del enlace por **Recibimos tu pago**, con estudiante, importe efectivamente abonado (`paid_amount`) y fecha bancaria (`paid_at`, enviada con zona de Buenos Aires). Se oculta el vencimiento del enlace y no se ofrece retomar el pago. Se conservan **Ver mis pagos** y **Volver a cuenta corriente**. Un enlace vencido no muestra advertencia de vencimiento sobre un pago ya registrado. Los pendientes, errores o pagos en revisión no muestran esta confirmación.
 
-Se conserva la autorización por usuario/alumno y los logins de prueba. No se envían emails/SMS. Este cambio no agrega barrido ni modifica la duración existente del intento en caché: cuando deja de estar disponible, la ruta conserva su respuesta 410.
+Se conserva la autorización por usuario/alumno y los logins de prueba. No se envían emails/SMS. La pantalla no dispara el barrido ni modifica la duración existente del intento en caché: cuando deja de estar disponible, la ruta conserva su respuesta 410.
 
 ### Stored procedure e idempotencia
 
@@ -176,9 +176,58 @@ Archivo diario: `storage/logs/supervielle-webhook-AAAA-MM-DD.log`, retención 60
 
 ### Barrido e históricos
 
-**No se implementó scheduler, job de barrido ni reintento automático.** `next_check_at` e índice quedan preparados. Un pendiente consultable se programa tentativamente a cinco minutos; filas sin hash, con revisión manual o ya imputadas no se consideran listas para un barrido automático. La periodicidad definitiva y el proceso quedan para otra etapa.
+**Barrido incorporado el 30 de noviembre:** `supervielle:conciliar` consulta `GET /v1.0/rendiciones/pagos` por las últimas **72 horas**, cada veinte minutos mediante el scheduler de Laravel. Se activa explícitamente con `EURE_SUPERVIELLE_BARRIDO_ENABLED=true`, únicamente en ISI y con `EURE_SUPERVIELLE_WEBHOOK_LOG_ONLY=false`. La habilitación del botón y la lista de logins de prueba no condicionan la recuperación de pagos ya realizados. No depende de `WEBHOOK_ENABLED`: puede recuperar pagos aunque la recepción esté deshabilitada.
 
-Como el banco no reintenta, devolver 200 ante una falla no garantiza su recuperación. Por ahora deben revisarse pendientes/errores y reprocesar controladamente el mismo hash una vez corregida la causa. Repetirlo con procesamiento habilitado puede imputar un cobro real; debe hacerse solo para una publicación verificada. Si SQL/logs estaban totalmente caídos, también hay que reconciliar contra el banco.
+El manual (pp. 14–15) documenta filtros `fecha_desde`/`fecha_hasta` como días y respuesta raíz de tipo array. Se solicitan los días que cubren el intervalo y se filtra `fecha_pago` por el instante exacto de corte, con zona Buenos Aires para fechas sin offset. El inicio/fin se fijan al empezar: una ejecución larga no mueve la ventana durante la paginación. Se piden páginas desde 1 con 50 registros, hasta una página vacía; no se asume que una página corta sea la última. Una respuesta inválida, página repetida o límite de 1000 páginas/30 minutos se registra como primera pasada incompleta, nunca como conciliación exitosa. Se reservan otros 15 minutos para pendientes (45 minutos totales, más la llamada en curso). El contrato de fin de paginación y permisos debe comprobarse con la respuesta real antes de activar el scheduler.
+
+Cada hash se procesa una sola vez por ejecución, aunque figure en varias filas/páginas. Se cruza con nuestra tabla y convenio y se invoca el mismo `SupervielleWebhookProcessor`: consulta `/estado`, valida publicación/pagos y usa el SP/UUID ya implementados. No se imputa directamente a partir de una fila de rendición ni se llama al webhook por HTTP. Los ya imputados se vuelven a verificar para detectar reversos/cambios; no duplican el SP. Los desconocidos quedan en log para conciliación manual. Los pendientes y revisiones conservan las reglas del procesador existente.
+
+Un error individual no impide intentar los demás pagos. El próximo barrido vuelve a consultar el intervalo completo (sin cursor que pueda saltear un fallo); comparte los locks por publicación y transacciones SQL con el webhook. Tiene además un lock de ejecución para cubrir lanzamientos manuales y `withoutOverlapping` en scheduler, ambos con vencimiento de una hora. En varias instancias se requiere caché compartida para esos locks; el bloqueo SQL por publicación sigue siendo la defensa final para la imputación.
+
+**Segunda pasada de pendientes:** antes de liberar el lock, aun cuando falle rendiciones, se consultan hasta 50 filas del cliente/convenio activo con `status=PENDIENTE`, hash no nulo, `needs_review=false` y `next_check_at <= ahora`. Se ordenan por `next_check_at` y `attempt_id`. No hay corte por antigüedad: un SP que falló durante varios días conserva esta vía de recuperación. Se omiten hashes ya intentados en la primera pasada y se llama al mismo `process()` para los demás. El error de un candidato no impide intentar los siguientes. El log distingue `source=renditions` y `source=pending`; el resumen agrega `retry_candidates` y `retry_processed`. Si falla rendiciones, la ejecución sigue reportando error aunque esta segunda pasada recupere cobros correctamente.
+
+Cuando la consulta individual termina correctamente sin pago aprobado/acreditado, se espacia la próxima consulta según la antigüedad de la publicación: cada 20 minutos durante el primer día, cada 6 horas desde un día y cada 24 horas desde siete días. Los errores no reciben ese espaciado: el procesador conserva su próxima consulta a cinco minutos, que recogerá la siguiente ejecución del scheduler cada veinte minutos según su disponibilidad y el lugar en el lote. Las filas no seleccionadas conservan su fecha para tener prioridad en ejecuciones posteriores. La actualización de la espera comprueba atómicamente que la fila siga pendiente, sin error/revisión ni pago confirmado, para no sobreescribir un estado recibido por webhook. Se reutilizan `next_check_at` y el índice existente; no hay cambios de esquema.
+
+**Límites:** una fila sin hash, sin próxima consulta o marcada para revisión requiere conciliación manual; los pagos antiguos sin publicación local tampoco se inventan automáticamente. Los ya imputados se revisan por rendiciones dentro del período, no por esta segunda pasada. Puede ampliarse manualmente la primera ventana con `--hours` (máximo 8760). No hay garantía de acreditación o recuperación si el banco/base siguen indisponibles: revisar errores y tamaño del pendiente. Devolver 200 al webhook continúa sin garantizar recuperación por sí mismo.
+
+#### Configuración y operación del barrido
+
+```dotenv
+EURE_SUPERVIELLE_BARRIDO_ENABLED=true
+EURE_SUPERVIELLE_WEBHOOK_LOG_ONLY=false
+# Opcional: si está vacío, se deriva de PUBLICACION_URL reemplazando
+# /publicaciones/publicacion por /rendiciones/pagos.
+EURE_SUPERVIELLE_PAGOS_URL=
+EURE_SUPERVIELLE_PAGOS_SCOPE=boton-pago.consultar
+```
+
+Se reutilizan credenciales, certificados y headers existentes. El scope de consulta es el valor inicial configurable; el manual no identifica uno específico para rendiciones. Verificar que el usuario del banco tenga acceso a ese endpoint. El `.env.example` deja el barrido apagado; el `.env` local no fue modificado.
+
+Desde `/var/www/html/colegioisi`, primero puede comprobarse la consulta real sin imputar:
+
+```bash
+php artisan supervielle:conciliar --dry-run
+```
+
+Este modo consulta rendiciones y cruza hashes con la tabla; también enumera los candidatos del lote de pendientes: no llama a `/estado`, no modifica filas (incluida `next_check_at`) ni ejecuta el SP. Es válido con el barrido apagado o modo solo log. No prueba que la imputación real vaya a funcionar.
+
+Una vez habilitados los parámetros y regenerada la configuración, el comando real puede imputar cobros:
+
+```bash
+php artisan supervielle:conciliar
+# Recuperación manual de siete días:
+php artisan supervielle:conciliar --hours=168
+```
+
+El servidor necesita una única entrada cron de `schedule:run`, con un usuario que tenga permisos sobre logs/caché (no duplicarla si ya existe):
+
+```cron
+* * * * * cd /var/www/html/colegioisi && /usr/bin/php artisan schedule:run >> /var/www/html/colegioisi/storage/logs/scheduler.log 2>&1
+```
+
+La ruta de PHP debe coincidir con la instalación del servidor. Laravel decide ejecutar el comando cada veinte minutos; no se agrega otra entrada cron directa para el comando. El log diario `storage/logs/supervielle-barrido-AAAA-MM-DD.log` retiene 60 días, con separadores. Guarda `run_id`, intervalo, modo, resultados por hash y resumen; no guarda tokens, respuestas crudas ni datos personales. Fallos, desconocidos o revisiones devuelven código de salida 1; una ejecución sin incidencias, o saltada por otro barrido activo, devuelve 0. Se puede usar `php artisan schedule:list` para inspeccionar la programación sin ejecutar pagos.
+
+Pruebas locales: SQLite en memoria, banco simulado y SP simulado. Se cubren múltiples páginas, ventana exacta, duplicados/webhook, reversos, desconocidos, errores parciales y recuperación, bloqueo, scheduler y modo consulta. La segunda pasada cubre recuperación de pagos antiguos tras fallo del SP, rendiciones caídas con `/estado` disponible, deduplicación entre pasadas, filtros por institución/convenio/estado/fecha, límite de 50 con prioridad de atrasados, espaciado de no pagados y modo consulta sin modificar filas. El cliente también se prueba contra un servidor HTTP local para query strings, autenticación/401, respuestas inválidas, redirecciones y timeout. Esto no verifica permisos reales, disponibilidad inmediata de rendiciones ni concurrencia del driver SQL Server. No se aplican migraciones ni se ejecuta el proceso sobre la base real desde esta sesión.
 
 Las publicaciones creadas antes de este cambio, en modo solo log, no quedaron en esta tabla y no se importan automáticamente desde la caché. Activar el modo completo no recupera sus datos ni los avisos pasados. Requieren conciliación e incorporación validada antes de procesarlas; no volver a publicar la deuda para solucionar esa ausencia.
 

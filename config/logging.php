@@ -1,5 +1,6 @@
 <?php
 
+use Monolog\Formatter\LineFormatter;
 use Monolog\Handler\NullHandler;
 use Monolog\Handler\StreamHandler;
 use Monolog\Handler\SyslogUdpHandler;
@@ -51,13 +52,26 @@ return [
     */
 
     'channels' => [
+        'supervielle_reconciliation' => [
+            'driver' => 'daily',
+            'path' => storage_path('logs/supervielle-barrido.log'),
+            'level' => 'info',
+            'days' => 60,
+            'locking' => true,
+            'formatter' => LineFormatter::class,
+            'formatter_with' => [
+                'format' => "[%datetime%] %channel%.%level_name%: %message% %context% %extra%\n".str_repeat('-', 80)."\n",
+                'dateFormat' => 'Y-m-d H:i:s',
+                'ignoreEmptyContextAndExtra' => true,
+            ],
+        ],
         'supervielle_webhook' => [
             'driver' => 'daily',
             'path' => storage_path('logs/supervielle-webhook.log'),
             'level' => 'info',
             'days' => 60,
             'locking' => true,
-            'formatter' => \Monolog\Formatter\LineFormatter::class,
+            'formatter' => LineFormatter::class,
             'formatter_with' => [
                 'format' => "[%datetime%] %channel%.%level_name%: %message% %context% %extra%\n".str_repeat('-', 80)."\n",
                 'dateFormat' => 'Y-m-d H:i:s',
@@ -139,12 +153,12 @@ return [
             'path' => storage_path('logs/laravel.log'),
         ],
 
-      // Agregado por Daniel para loguear MP
-      'mercadopago' => [
-        'driver' => 'single',
-        'path' => storage_path('logs/mercadopago.log'),
-        'level' => 'info',
-      ],
+        // Agregado por Daniel para loguear MP
+        'mercadopago' => [
+            'driver' => 'single',
+            'path' => storage_path('logs/mercadopago.log'),
+            'level' => 'info',
+        ],
     ],
 
 ];
