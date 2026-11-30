@@ -34,6 +34,7 @@
         <env name="QUEUE_CONNECTION" value="sync" force="true"/>
         <env name="SESSION_DRIVER" value="array" force="true"/>
         <env name="EURE_CLIENTE_ID" value="isi" force="true"/>
+        <env name="EURE_SUPERVIELLE" value="N" force="true"/>
         <env name="EURE_SUPERVIELLE_WEBHOOK_ENABLED" value="false" force="true"/>
         <env name="EURE_SUPERVIELLE_TEST_MODE" value="false" force="true"/>
         <env name="EURE_SUPERVIELLE_TEST_LOGINS" value="" force="true"/>

@@ -7,7 +7,8 @@ return [
     'test_logins' => array_values(array_filter(array_map('trim', explode(',', (string) env(
         'EURE_SUPERVIELLE_TEST_LOGINS', ''
     ))), static fn (string $login): bool => $login !== '')),
-    // Log-only reception needs no ledger or procedure. Processing still requires both.
+    // Log-only reception needs no SQL. Generating a button always requires the publications table.
+    // Full processing additionally calls dbo.SP_WEB_CobroWeb.
     'webhook_enabled' => env('EURE_SUPERVIELLE_WEBHOOK_ENABLED', false),
     'webhook_log_only' => env('EURE_SUPERVIELLE_WEBHOOK_LOG_ONLY', false),
     'consult_scope' => env('EURE_SUPERVIELLE_CONSULT_SCOPE', 'boton-pago.consultar'),

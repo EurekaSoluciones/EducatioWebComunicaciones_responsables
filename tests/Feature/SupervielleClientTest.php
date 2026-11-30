@@ -86,6 +86,7 @@ class SupervielleClientTest extends TestCase
 
     public function test_real_http_serializes_the_contract_and_extracts_the_documented_link(): void
     {
+        config(['supervielle.agreement' => '123']);
         $result = app(SupervielleClient::class)->publish($this->attempt());
         $this->assertSame('11111111-1111-4111-8111-111111111111', $result['hash']);
         $this->assertSame('https://recaudaciones.supervielle.com.ar/publicacion/'.$result['hash'], $result['url']);
@@ -97,10 +98,26 @@ class SupervielleClientTest extends TestCase
         $this->assertSame('Bearer local-test-token', $calls[1]['authorization']);
         $this->assertSame('fake-ibm', $calls[1]['ibm_client_id']);
         $this->assertSame(1234.5, $calls[1]['body']['importe1']);
+        $this->assertSame(config('supervielle.agreement'), (string) $calls[1]['body']['convenio']);
         $this->assertSame('2026-11-05', $calls[1]['body']['fecha_vencimiento1']);
         $this->assertSame(['cod_alumno|11', 'cod_responsable|7', 'uuid|e7ebc978-9571-46bf-bcbb-541dfc489d3a'], $calls[1]['body']['identificadores']);
         $this->assertArrayNotHasKey('mail', $calls[1]['body']);
         $this->assertArrayNotHasKey('celular', $calls[1]['body']);
+    }
+
+    public function test_noncanonical_agreement_is_rejected_before_any_bank_request(): void
+    {
+        foreach (['0012345', '0', '-123', '+123', '123abc', '123.0', ' 123 ', PHP_INT_MAX.'0'] as $agreement) {
+            config(['supervielle.agreement' => $agreement]);
+            try {
+                app(SupervielleClient::class)->publish($this->attempt());
+                $this->fail('El convenio inválido no debe llegar al banco.');
+            } catch (SupervielleException $exception) {
+                $this->assertFalse($exception->uncertain);
+                $this->assertStringContainsString('El convenio de Supervielle', $exception->getMessage());
+            }
+        }
+        $this->assertSame([], $this->calls());
     }
 
     public function test_real_http_refreshes_once_on_explicit_unauthorized_publication(): void

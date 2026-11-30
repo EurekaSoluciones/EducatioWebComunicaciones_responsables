@@ -83,18 +83,18 @@ class SupervielleWebhookLogTest extends TestCase
 
     public function test_disabled_wrong_client_invalid_processing_hash_and_methods_are_logged(): void
     {
-        $this->head($this->endpoint())->assertStatus(405);
-        $this->postJson($this->endpoint(), ['evento' => 'prueba'])->assertStatus(405);
+        $this->head($this->endpoint())->assertOk();
+        $this->postJson($this->endpoint(), ['evento' => 'prueba'])->assertOk()->assertJsonPath('result', 'ignored');
         config(['supervielle.webhook_enabled' => false]);
-        $this->getJson($this->endpoint())->assertStatus(503);
+        $this->getJson($this->endpoint())->assertOk()->assertJsonPath('result', 'ignored');
         config(['supervielle.webhook_enabled' => true, 'eureka.client_id' => 'ifesnqn']);
-        $this->getJson($this->endpoint())->assertNotFound();
+        $this->getJson($this->endpoint())->assertOk()->assertJsonPath('result', 'ignored');
         config(['eureka.client_id' => 'isi', 'supervielle.webhook_log_only' => false]);
-        $this->getJson($this->endpoint('invalid'))->assertStatus(400);
+        $this->getJson($this->endpoint('invalid'))->assertOk()->assertJsonPath('result', 'ignored');
         $log = file_get_contents(glob($this->directory.'/supervielle-webhook-*.log')[0]);
         $this->assertSame(5, substr_count($log, '"receipt_id"'));
         foreach ([405, 503, 404, 400] as $status) {
-            $this->assertStringContainsString('"http_status":'.$status, $log);
+            $this->assertStringContainsString('"validation_status":'.$status, $log);
         }
         $this->assertStringContainsString('"method":"HEAD"', $log);
         $this->assertStringContainsString('"method":"POST"', $log);
@@ -111,7 +111,7 @@ class SupervielleWebhookLogTest extends TestCase
             'hash' => 'bank-reference', 'importe' => 10,
             'nested' => ['access_token' => 'PRIVATE_TOKEN', 'password' => 'PRIVATE_PASSWORD',
                 'mail' => 'PRIVATE_MAIL', 'card_number' => 'PRIVATE_CARD', 'estado' => 'pendiente'],
-        ])->assertStatus(405);
+        ])->assertOk();
         $log = file_get_contents(glob($this->directory.'/supervielle-webhook-*.log')[0]);
         foreach (['Supervielle-smoke', 'bank-reference', 'pendiente', '"evento":"pago"', '[REDACTED]', '"ip":'] as $value) {
             $this->assertStringContainsString($value, $log);
@@ -124,7 +124,7 @@ class SupervielleWebhookLogTest extends TestCase
     public function test_unstructured_and_oversized_bodies_are_omitted(): void
     {
         foreach (['PRIVATE_RAW_BODY', str_repeat('PRIVATE_RAW_BODY', 2000)] as $body) {
-            $this->call('POST', $this->endpoint('una'), [], [], [], ['CONTENT_TYPE' => 'text/plain'], $body)->assertStatus(405);
+            $this->call('POST', $this->endpoint('una'), [], [], [], ['CONTENT_TYPE' => 'text/plain'], $body)->assertOk();
         }
         $log = file_get_contents(glob($this->directory.'/supervielle-webhook-*.log')[0]);
         $this->assertStringNotContainsString('PRIVATE_RAW_BODY', $log);
@@ -133,12 +133,12 @@ class SupervielleWebhookLogTest extends TestCase
         Http::assertNothingSent();
     }
 
-    public function test_log_write_failure_does_not_acknowledge_receipt(): void
+    public function test_log_write_failure_still_acknowledges_receipt(): void
     {
         // A regular file used as the parent directory reliably prevents log creation.
         file_put_contents($this->directory.'/not-a-directory', 'fixture');
         config(['logging.channels.supervielle_webhook.path' => $this->directory.'/not-a-directory/webhook.log']);
-        $this->getJson($this->endpoint())->assertStatus(503)->assertJsonPath('status', 'error');
+        $this->getJson($this->endpoint())->assertOk()->assertJsonPath('status', 'success');
         Http::assertNothingSent();
     }
 }

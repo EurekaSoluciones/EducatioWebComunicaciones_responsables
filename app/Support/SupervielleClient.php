@@ -198,8 +198,11 @@ class SupervielleClient
                 throw new SupervielleException('La conexión de Supervielle no está configurada correctamente.');
             }
         }
-        if (! ctype_digit((string) config('supervielle.agreement')) || (int) config('supervielle.agreement') <= 0
-            || config('supervielle.publication_type') !== 'Deuda' || config('supervielle.modality') !== 'Cerrada') {
+        $agreement = (string) config('supervielle.agreement');
+        if (! ctype_digit($agreement) || (int) $agreement <= 0 || (string) (int) $agreement !== $agreement) {
+            throw new SupervielleException('El convenio de Supervielle debe ser un entero positivo, sin ceros iniciales y dentro del rango admitido.');
+        }
+        if (config('supervielle.publication_type') !== 'Deuda' || config('supervielle.modality') !== 'Cerrada') {
             throw new SupervielleException('El convenio de Supervielle no está configurado correctamente.');
         }
         if (filled(config('supervielle.certificate')) || filled(config('supervielle.private_key'))) {

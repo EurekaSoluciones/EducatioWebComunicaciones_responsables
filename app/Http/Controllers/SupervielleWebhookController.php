@@ -26,9 +26,10 @@ class SupervielleWebhookController extends Controller
         } elseif (! $logOnly && ! Str::isUuid($hash ?? '')) {
             $rejection = [400, 'Hash inválido.'];
         }
+        // Log failures must not suppress processing or change the acknowledgement policy.
+        $context = ['receipt_id' => $receiptId];
         try {
-            // Record arrivals before returning a rejection or attempting payment processing.
-            Log::channel('supervielle_webhook')->info('Solicitud recibida; pago no verificado ni imputado', [
+            $this->log('Solicitud recibida; pago no verificado ni imputado', [
                 'receipt_id' => $receiptId,
                 'received_at' => now()->toIso8601String(),
                 'mode' => $logOnly ? 'log_only' : 'processing',
@@ -36,36 +37,53 @@ class SupervielleWebhookController extends Controller
                 'method' => $request->method(),
                 'hash' => $hash === null ? null : mb_substr($hash, 0, 2048),
                 'hash_truncated' => $hash !== null && mb_strlen($hash) > 2048,
-                'http_status' => $rejection[0] ?? ($logOnly ? 200 : null),
+                'http_status' => 200,
+                'validation_status' => $rejection[0] ?? null,
                 'result' => $rejection[1] ?? ($logOnly ? 'received_only' : 'pending_processing'),
                 'payment_verified' => false,
                 'payment_posted' => false,
             ] + SupervielleWebhookLog::requestContext($request));
             if ($rejection !== null) {
-                return $this->reply(['status' => 'error', 'message' => $rejection[1], 'receipt_id' => $receiptId], $rejection[0]);
+                return $this->reply(['status' => 'received', 'result' => 'ignored', 'receipt_id' => $receiptId]);
             }
             if ($logOnly) {
                 return $this->reply([
                     'status' => 'success',
                     'message' => 'Notificación recibida para pruebas. Sin imputación de pago.',
                     'receipt_id' => $receiptId,
-                ], 200);
+                ]);
             }
-            if (! app(SupervielleWebhookProcessor::class)->process($hash)) {
-                return $this->reply(['status' => 'error', 'message' => 'Publicación no registrada.'], 400);
-            }
+            $result = app(SupervielleWebhookProcessor::class)->process($hash);
+            $this->log('Supervielle: resultado del procesamiento', $context + ['result' => $result]);
 
-            return $this->reply(['status' => 'success', 'message' => 'Solicitud procesada correctamente'], 200);
+            return $this->reply(['status' => 'received', 'result' => $result, 'receipt_id' => $receiptId]);
         } catch (Throwable $exception) {
             // No raw exception/HTTP bodies: they may contain credentials or database details.
-            Log::warning('Supervielle: notificación no procesada', ['receipt_id' => $receiptId, 'exception_type' => get_class($exception)]);
+            $this->log('Supervielle: notificación no procesada', $context + [
+                'result' => 'processing_failed', 'exception_type' => get_class($exception),
+            ]);
 
-            return $this->reply(['status' => 'error', 'message' => 'No se pudo procesar la notificación. Reintentar.'], 503);
+            return $this->reply(['status' => 'received', 'result' => 'processing_failed', 'receipt_id' => $receiptId]);
         }
     }
 
-    private function reply(array $body, int $status): JsonResponse
+    private function log(string $message, array $context): void
     {
-        return response()->json($body, $status, ['Cache-Control' => 'no-store, private']);
+        try {
+            Log::channel('supervielle_webhook')->info($message, $context);
+        } catch (Throwable $exception) {
+            try {
+                Log::warning('Supervielle: fallo de log dedicado', [
+                    'receipt_id' => $context['receipt_id'], 'exception_type' => get_class($exception),
+                ]);
+            } catch (Throwable) {
+                // The contract is always HTTP 200, even when neither log destination is writable.
+            }
+        }
+    }
+
+    private function reply(array $body): JsonResponse
+    {
+        return response()->json($body, 200, ['Cache-Control' => 'no-store, private']);
     }
 }
