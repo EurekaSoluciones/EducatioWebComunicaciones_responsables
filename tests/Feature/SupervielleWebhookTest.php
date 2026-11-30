@@ -133,6 +133,30 @@ class SupervielleWebhookTest extends TestCase
             && $request->method() === 'GET' && $request->hasHeader('Authorization', 'Bearer fake-token'));
     }
 
+    public function test_modo_qr_pct_method_zero_recovers_pending_payment_and_does_not_duplicate(): void
+    {
+        // Contract observed in production on 2026-11-30; fictional publication identity.
+        DB::table('web_supervielle_publications')->where('attempt_id', self::ATTEMPT)
+            ->update(['amount' => '19.00', 'last_error' => 'bank_validation: RuntimeException']);
+        $state = $this->bankState();
+        $state['importe1'] = 19.00;
+        $state['pagos'][0] = array_replace($state['pagos'][0], [
+            'id_medio_pago' => 0, 'medio_pago' => 'ModoQrPct',
+            'importe' => 19.00, 'fecha' => '2026-11-30T12:01:55',
+        ]);
+        $this->fakeBank($state, $state);
+
+        $this->getJson($this->endpoint())->assertOk()->assertJsonPath('result', 'posted');
+        $this->assertSame('IMPUTADO', $this->record()->status);
+        $this->assertSame(0, $this->record()->payment_method);
+        $this->assertSame(19.00, (float) $this->record()->paid_amount);
+        $this->assertNull($this->record()->last_error);
+
+        $this->getJson($this->endpoint())->assertOk()->assertJsonPath('result', 'already_posted');
+        $this->assertSame([self::ATTEMPT], $this->poster->uuids);
+        $this->assertSame(1, DB::table('fake_receipts')->count());
+    }
+
     public function test_pending_and_empty_responses_stay_pending_then_approved_posts_even_after_due_date(): void
     {
         $empty = $this->bankState();
@@ -202,7 +226,7 @@ class SupervielleWebhookTest extends TestCase
         foreach (['convenio' => 999, 'identificadores' => ['cod_alumno|99'], 'importe1' => 1] as $key => $value) {
             $variants[] = array_replace($this->bankState(), [$key => $value]);
         }
-        foreach (['id_estado_pago' => 99, 'fecha' => '2026-02-30T12:00:00', 'importe' => -1] as $key => $value) {
+        foreach (['id_estado_pago' => 99, 'id_medio_pago' => -1, 'fecha' => '2026-02-30T12:00:00', 'importe' => -1] as $key => $value) {
             $state = $this->bankState();
             $state['pagos'][0][$key] = $value;
             $variants[] = $state;

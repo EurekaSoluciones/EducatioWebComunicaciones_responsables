@@ -134,6 +134,8 @@ Se permite **una imputación por botón**. Más de un pago aprobado distinto req
 
 No se rechaza una publicación por estar vencida: el pago pudo hacerse antes y avisarse después. Las fechas bancarias sin zona se interpretan en Buenos Aires; las que traen offset se convierten a Buenos Aires. El SP recibe su fecha de pago con conversión SQL de estilo 121 a `smalldatetime` (con la precisión propia de ese tipo).
 
+El medio de pago `id_medio_pago=0` (`ModoQrPct`) también es válido: fue observado en una respuesta real de APIBANK el 30 de noviembre de 2026, aunque no figuraba entre los valores 1, 2 y 3 del manual usado inicialmente. Su estado aprobado/acreditado y los demás datos se verifican igual. Una publicación que falló por este valor puede reprocesarse con el mismo hash después de actualizar el código; no hace falta generar otro botón ni volver a pagar. La regresión local cubre la recuperación del pendiente y la duplicación del aviso sin otro recibo, con banco y SP simulados.
+
 ### Stored procedure e idempotencia
 
 Firma aportada por el usuario:
