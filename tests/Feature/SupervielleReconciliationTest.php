@@ -358,11 +358,11 @@ class SupervielleReconciliationTest extends TestCase
         $this->assertCount(2, Http::recorded(fn ($request) => str_ends_with($request->url(), '/estado')));
     }
 
-    public function test_schedule_runs_every_twenty_minutes_with_guards_and_overlap_protection(): void
+    public function test_schedule_runs_every_five_minutes_with_guards_and_overlap_protection(): void
     {
         $event = collect(app(Schedule::class)->events())->first(fn ($event) => str_contains($event->command ?? '', 'supervielle:conciliar'));
         $this->assertNotNull($event);
-        $this->assertSame('*/20 * * * *', $event->expression);
+        $this->assertSame('*/5 * * * *', $event->expression);
         $this->assertTrue($event->withoutOverlapping);
         $this->assertTrue(ReconcileSuperviellePayments::enabled());
         $this->assertTrue($event->filtersPass(app()));

@@ -164,8 +164,8 @@ class SupervielleWebhookProcessor
         if (! is_array($raw)
             || ! preg_match('/\A[1-9][0-9]{0,18}\z/', (string) ($raw['id_pago'] ?? ''))
             || ! in_array($raw['id_estado_pago'] ?? null, [1, 2, 3, 4, 5], true)
-            // APIBANK also returns 0 for ModoQrPct (observed in production on 2026-11-30).
-            || ! in_array($raw['id_medio_pago'] ?? null, [0, 1, 2, 3], true)) {
+            // Keep 0 (observed in /estado) and admit 4 as requested after its appearance in renditions.
+            || ! in_array($raw['id_medio_pago'] ?? null, [0, 1, 2, 3, 4], true)) {
             throw new RuntimeException('Datos de pago incompletos o desconocidos.');
         }
         $date = $raw['fecha'] ?? '';

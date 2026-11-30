@@ -157,6 +157,34 @@ class SupervielleWebhookTest extends TestCase
         $this->assertSame(1, DB::table('fake_receipts')->count());
     }
 
+    public function test_payment_method_four_is_accepted_and_repeated_sp_call_keeps_one_receipt(): void
+    {
+        $state = $this->bankState();
+        $state['pagos'][0]['id_medio_pago'] = 4;
+        $this->fakeBank($state, $state);
+        $this->getJson($this->endpoint())->assertOk()->assertJsonPath('result', 'posted');
+        $this->getJson($this->endpoint())->assertOk()->assertJsonPath('result', 'already_posted');
+        $this->assertSame('IMPUTADO', $this->record()->status);
+        $this->assertSame(4, $this->record()->payment_method);
+        $this->assertSame([self::ATTEMPT, self::ATTEMPT], $this->poster->uuids);
+        $this->assertSame(1, DB::table('fake_receipts')->count());
+    }
+
+    public function test_accepting_method_four_does_not_silently_reclassify_an_existing_method_zero_payment(): void
+    {
+        $original = $this->bankState();
+        $original['pagos'][0]['id_medio_pago'] = 0;
+        $changed = $original;
+        $changed['pagos'][0]['id_medio_pago'] = 4;
+        $this->fakeBank($original, $changed);
+        $this->getJson($this->endpoint())->assertOk()->assertJsonPath('result', 'posted');
+        $this->getJson($this->endpoint())->assertOk()->assertJsonPath('result', 'needs_review');
+        $this->assertSame('payment_details_changed', $this->record()->last_error);
+        $this->assertSame('IMPUTADO', $this->record()->status);
+        $this->assertSame(0, $this->record()->payment_method);
+        $this->assertSame([self::ATTEMPT], $this->poster->uuids);
+    }
+
     public function test_repeated_sp_failure_does_not_revert_imputado_or_replace_original_posted_at(): void
     {
         $this->fakeBank($this->bankState(), $this->bankState(), $this->bankState(2));
