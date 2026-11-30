@@ -1,10 +1,12 @@
-import { FileDown, Receipt } from 'lucide-react';
+import { router } from '@inertiajs/react';
+import { FileDown, Info, Receipt } from 'lucide-react';
+import { useState } from 'react';
 import { EureAlert, EureCard, EureHumanDate } from '../../components/ui/eure';
 import FamilyFinanceFrame, { type FinancePageProps } from '../../components/family/FamilyFinanceFrame';
 import FamilyFinanceTable, { type FinanceColumn } from '../../components/family/FamilyFinanceTable';
 import { formatFinanceMoney, paymentSearchText, type PaymentRow } from '../../components/family/finance-table';
 
-type Props = FinancePageProps & { payments: { studentId: string; success: string | null; rows: PaymentRow[] } };
+type Props = FinancePageProps & { payments: { studentId: string; success: string | null; supervielleEnabled: boolean; rows: PaymentRow[] } };
 type DisplayPaymentRow = PaymentRow & { stateLabel: string; requiresVerification: boolean };
 const searchPayment = (row: DisplayPaymentRow) => `${paymentSearchText(row)} ${row.stateLabel}`;
 const columns: FinanceColumn<DisplayPaymentRow>[] = [
@@ -17,6 +19,12 @@ const columns: FinanceColumn<DisplayPaymentRow>[] = [
 ];
 export default function Payments(props: Props) {
     const { payments } = props;
+    const [refreshing, setRefreshing] = useState(false);
+    const refresh = () => {
+        if (refreshing) return;
+        setRefreshing(true);
+        router.reload({ only: ['payments'], onFinish: () => setRefreshing(false) });
+    };
     const rows: DisplayPaymentRow[] = payments.rows.map((row) => {
         const requiresVerification = row.pending || /\bPENDIENTE\b/i.test(row.reference);
         return {
@@ -29,6 +37,14 @@ export default function Payments(props: Props) {
     });
     return <FamilyFinanceFrame props={props} studentId={payments.studentId} section="payments">
         {payments.success && <EureAlert type="success" message={payments.success} />}
-        <EureCard title="Pagos y comprobantes" icon={Receipt}><FamilyFinanceTable rows={rows} columns={columns} searchText={searchPayment} caption="Pagos y comprobantes" emptyText="No hay pagos registrados" /></EureCard>
+        <EureCard title="Pagos y comprobantes" icon={Receipt}>
+            {payments.supervielleEnabled && <div className="finance-payment-notice" role="note" aria-busy={refreshing}>
+                <Info size={18} aria-hidden="true" />
+                <p><strong>Importante:</strong> los pagos en Supervielle pueden tardar unos minutos en visualizarse.{' '}
+                    <button type="button" onClick={refresh} disabled={refreshing}>{refreshing ? 'Actualizando…' : 'Refrescar'}</button>
+                </p>
+            </div>}
+            <FamilyFinanceTable rows={rows} columns={columns} searchText={searchPayment} caption="Pagos y comprobantes" emptyText="No hay pagos registrados" />
+        </EureCard>
     </FamilyFinanceFrame>;
 }

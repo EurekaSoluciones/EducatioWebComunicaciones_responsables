@@ -81,6 +81,7 @@ class FamilyFinanceController extends FamilySentController
         return Inertia::render('family/Payments', $this->page($request, $alumno, $portal, $themes) + [
             'payments' => [
                 'studentId' => (string) $alumno->id, 'success' => $request->session()->get('success'),
+                'supervielleEnabled' => (bool) config('supervielle.enabled'),
                 'rows' => collect($items)->values()->map(function ($item, $index) {
                     $date = $item->Fecha_Pago === null ? null
                         : Carbon::parse($item->Fecha_Pago, 'America/Argentina/Buenos_Aires');
