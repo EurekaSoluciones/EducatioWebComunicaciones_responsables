@@ -10,6 +10,7 @@ use App\Support\FamilyPortal;
 use App\Support\SupervielleClient;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
 use Inertia\Inertia;
 use Inertia\Response;
 
@@ -74,19 +75,24 @@ class FamilyFinanceController extends FamilySentController
     public function payments(Request $request, Alumno $alumno, FamilyPortal $portal, EurekaTheme $themes): Response
     {
         $this->authorizeStudent($request, $alumno, $portal);
-        $items = EducatioCommFunctions::Pagos_Obtener($alumno, null, null);
+        // Keep the stored procedure's time for the web; the legacy/mobile helper returns date-only values.
+        $items = DB::select('exec SP_WEB_PagosEfectuados @CodAlumno = ?, @FDesde = ?, @FHasta = ?', [$alumno->id, null, null]);
 
         return Inertia::render('family/Payments', $this->page($request, $alumno, $portal, $themes) + [
             'payments' => [
                 'studentId' => (string) $alumno->id, 'success' => $request->session()->get('success'),
-                'rows' => collect($items)->values()->map(fn ($item, $index) => [
-                    'id' => (string) $index, 'reference' => (string) $item->Nro_Comprobante,
-                    'method' => (string) $item->Forma_Pago, 'amount' => $item->Total,
-                    'date' => $item->Fecha_Pago?->toIso8601String(), 'dateLabel' => $item->Fecha_Pago?->format('d/m/Y'),
-                    'pending' => (bool) $item->Pendiente,
-                    // Legacy links the receipt number even when pending; only the PDF button is conditional.
-                    'url' => route('pagos.descargar', $item->cod_recibo),
-                ])->all(),
+                'rows' => collect($items)->values()->map(function ($item, $index) {
+                    $date = $item->Fecha_Pago === null ? null
+                        : Carbon::parse($item->Fecha_Pago, 'America/Argentina/Buenos_Aires');
+
+                    return [
+                        'id' => (string) $index, 'reference' => (string) $item->Nro_Comprobante,
+                        'method' => (string) $item->Forma_Pago, 'amount' => (float) $item->Total,
+                        'date' => $date?->toIso8601String(), 'dateLabel' => $date?->format('d/m/Y'),
+                        'pending' => (bool) $item->Pendiente,
+                        'url' => route('pagos.descargar', $item->cod_recibo),
+                    ];
+                })->all(),
             ],
         ]);
     }

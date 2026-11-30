@@ -1071,12 +1071,13 @@ class FamilyPortalTest extends TestCase
         $database->shouldReceive('select')->with('exec SP_WEB_PagosEfectuados @CodAlumno = ?, @FDesde = ?, @FHasta = ?', [11, null, null])->once()
             ->andReturn([
                 (object) ['cod_recibo' => 500, 'Nro_Comprobante' => 'A-000500', 'Forma_Pago' => 'Transferencia', 'Total' => '1234.50', 'Fecha_Pago' => '2025-03-10', 'Pendiente' => 0],
-                (object) ['cod_recibo' => 501, 'Nro_Comprobante' => 'A-000501', 'Forma_Pago' => 'Tarjeta', 'Total' => '2500.75', 'Fecha_Pago' => '2026-10-30', 'Pendiente' => 1],
+                (object) ['cod_recibo' => 501, 'Nro_Comprobante' => 'A-000501', 'Forma_Pago' => 'Tarjeta', 'Total' => '2500.75', 'Fecha_Pago' => '2026-10-30 12:43:00', 'Pendiente' => 1],
             ]);
         $this->inertiaHome('/pagos/11')->assertOk()->assertJsonPath('component', 'family/Payments')
             ->assertJsonCount(2, 'props.payments.rows')->assertJsonPath('props.payments.rows.0.pending', false)
             ->assertJsonPath('props.payments.rows.1.pending', true)->assertJsonPath('props.payments.rows.0.amount', 1234.5)
             ->assertJsonPath('props.payments.rows.0.date', '2025-03-10T00:00:00-03:00')
+            ->assertJsonPath('props.payments.rows.1.date', '2026-10-30T12:43:00-03:00')
             ->assertJsonPath('props.payments.rows.1.url', route('pagos.descargar', 501));
     }
 
