@@ -81,7 +81,8 @@ class FamilySupervielleController extends FamilySentController
         [$data, $student] = $this->authorizedAttempt($request, $attempt, $portal);
         $expired = $this->expired($data);
         $published = $data['state'] === 'published';
-        $paymentStatus = $published ? $this->paymentStatus($data) : null;
+        $summary = $published ? $this->paymentSummary($data) : [];
+        $paymentStatus = $summary['status'] ?? null;
 
         return Inertia::render('family/SuperviellePayment', $this->page($request, $student, $portal, $themes) + [
             'payment' => [
@@ -93,12 +94,13 @@ class FamilySupervielleController extends FamilySentController
                 'backUrl' => route('cc.indexA', $student),
                 'paymentsUrl' => route('pagos.indexA', $student),
                 'paymentStatus' => $paymentStatus,
+                'receipt' => $summary['receipt'] ?? null,
                 'canContinue' => ! $expired && empty($data['error']) && ($data['state'] === 'ready' || ($published && $paymentStatus === 'pending')),
                 'published' => $published,
-                'error' => $expired ? ($published
+                'error' => $paymentStatus === 'recorded' ? null : ($expired ? ($published
                     ? 'El enlace venció. Si ya pagaste, revisá Mis pagos antes de generar otro enlace.'
                     : 'Esta solicitud venció. Volvé a la cuenta corriente para revisar el importe y preparar una nueva.')
-                    : ($data['state'] === 'publishing' ? 'La solicitud está en proceso. Esperá unos instantes y recargá esta página antes de continuar.' : $data['error']),
+                    : ($data['state'] === 'publishing' ? 'La solicitud está en proceso. Esperá unos instantes y recargá esta página antes de continuar.' : $data['error'])),
             ],
         ]);
     }
@@ -116,7 +118,7 @@ class FamilySupervielleController extends FamilySentController
                 return redirect()->route('family.supervielle.show', $attempt);
             }
             if ($data['state'] === 'published') {
-                if ($this->paymentStatus($data) !== 'pending') {
+                if ($this->paymentSummary($data)['status'] !== 'pending') {
                     return redirect()->route('family.supervielle.show', $attempt);
                 }
 
@@ -161,7 +163,7 @@ class FamilySupervielleController extends FamilySentController
         }
     }
 
-    private function paymentStatus(array $attempt): string
+    private function paymentSummary(array $attempt): array
     {
         // Read our verified ledger only. Opening this page never queries the bank or posts a payment.
         try {
@@ -171,20 +173,27 @@ class FamilySupervielleController extends FamilySentController
                 ->where('agreement', (string) config('supervielle.agreement'))
                 ->where('student_id', $attempt['student_id'])->first();
             if (! $publication) {
-                return 'unavailable';
+                return ['status' => 'unavailable'];
             }
             if ($publication->needs_review || in_array((int) $publication->bank_status, [4, 5], true)) {
-                return 'review';
+                return ['status' => 'review'];
             }
             if ($publication->status === 'IMPUTADO') {
-                return 'recorded';
+                return [
+                    'status' => 'recorded',
+                    'receipt' => [
+                        'amount' => $publication->paid_amount === null ? null : (float) $publication->paid_amount,
+                        'paidAt' => $publication->paid_at === null ? null
+                            : CarbonImmutable::parse($publication->paid_at, self::ZONE)->toIso8601String(),
+                    ],
+                ];
             }
 
-            return in_array((int) $publication->bank_status, [1, 2], true) ? 'processing' : 'pending';
+            return ['status' => in_array((int) $publication->bank_status, [1, 2], true) ? 'processing' : 'pending'];
         } catch (Throwable $exception) {
             Log::warning('Supervielle: estado local no disponible', ['attempt_id' => $attempt['id'], 'exception_type' => get_class($exception)]);
 
-            return 'unavailable';
+            return ['status' => 'unavailable'];
         }
     }
 

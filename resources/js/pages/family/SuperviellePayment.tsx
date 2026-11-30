@@ -1,7 +1,7 @@
-import { ArrowRight, CreditCard } from 'lucide-react';
+import { ArrowRight, CircleCheck, CreditCard } from 'lucide-react';
 import { router } from '@inertiajs/react';
 import { useEffect, useRef, useState } from 'react';
-import { EureAlert, EureButtonPrimary, EureCard } from '../../components/ui/eure';
+import { EureAlert, EureButtonPrimary, EureCard, EureHumanDate } from '../../components/ui/eure';
 import FamilyFinanceFrame, { type FinancePageProps } from '../../components/family/FamilyFinanceFrame';
 import { formatFinanceMoney } from '../../components/family/finance-table';
 
@@ -9,6 +9,7 @@ type Props = FinancePageProps & { payment: {
     studentId: string; amount: number; dueDate: string; dueLabel: string;
     submitUrl: string; backUrl: string; paymentsUrl: string; canContinue: boolean; published: boolean; error: string | null;
     paymentStatus: 'pending' | 'processing' | 'recorded' | 'review' | 'unavailable' | null;
+    receipt: { amount: number | null; paidAt: string | null } | null;
 } };
 
 export default function SuperviellePayment(props: Props) {
@@ -44,6 +45,7 @@ export default function SuperviellePayment(props: Props) {
         return () => { active = false; window.removeEventListener('pageshow', restore); };
     }, []);
 
+    const received = !checking && !refreshFailed && payment.paymentStatus === 'recorded';
     const statusMessage = payment.paymentStatus === 'recorded'
         ? 'El pago ya fue registrado. Podés consultar su estado en Mis pagos.'
         : payment.paymentStatus === 'processing'
@@ -55,16 +57,18 @@ export default function SuperviellePayment(props: Props) {
                     : 'Si ya pagaste, la confirmación puede demorar. Revisá Mis pagos antes de intentarlo nuevamente.';
 
     return <FamilyFinanceFrame props={props} studentId={payment.studentId} section="account">
-        <EureCard title={checking ? 'Consultando solicitud de pago…' : payment.published ? 'Ya generaste un enlace de pago' : 'Confirmar pago con Supervielle'} icon={CreditCard} className="finance-payment-confirm"
-            description={payment.published ? 'Desde acá podés revisar tus pagos o volver a cuenta corriente.' : 'Revisá los datos antes de continuar al sitio del banco.'}>
+        <EureCard title={checking ? 'Consultando solicitud de pago…' : received ? 'Recibimos tu pago' : payment.published ? 'Ya generaste un enlace de pago' : 'Confirmar pago con Supervielle'} icon={received ? CircleCheck : CreditCard} className="finance-payment-confirm"
+            description={received ? 'El pago fue registrado. Podés consultar su estado en Mis pagos.' : payment.published ? 'Desde acá podés revisar tus pagos o volver a cuenta corriente.' : 'Revisá los datos antes de continuar al sitio del banco.'}>
             {checking && <p role="status">Actualizando el estado de la solicitud…</p>}
             {refreshFailed && <EureAlert type="warning" message="No pudimos actualizar el estado. Recargá esta página antes de continuar con el pago." />}
             {payment.error && <EureAlert type="warning" message={payment.error} />}
-            {!checking && !refreshFailed && payment.published && <EureAlert type={payment.paymentStatus === 'recorded' ? 'success' : 'warning'} message={statusMessage} />}
+            {!checking && !refreshFailed && payment.published && !received && <EureAlert type="warning" message={statusMessage} />}
             <dl className="finance-payment-details">
                 <div><dt>Estudiante</dt><dd>{student.name}</dd></div>
-                <div><dt>{payment.published ? 'Importe del enlace' : 'Importe a pagar'}</dt><dd className="finance-payment-amount">{formatFinanceMoney(payment.amount)}</dd></div>
-                <div><dt>Vencimiento del enlace</dt><dd><time dateTime={payment.dueDate}>{payment.dueLabel}</time></dd></div>
+                <div><dt>{received ? 'Importe recibido' : payment.published ? 'Importe del enlace' : 'Importe a pagar'}</dt><dd className="finance-payment-amount">{received ? payment.receipt?.amount != null ? formatFinanceMoney(payment.receipt.amount) : '—' : formatFinanceMoney(payment.amount)}</dd></div>
+                {received
+                    ? <div><dt>Fecha del pago</dt><dd><EureHumanDate value={payment.receipt?.paidAt} /></dd></div>
+                    : <div><dt>Vencimiento del enlace</dt><dd><time dateTime={payment.dueDate}>{payment.dueLabel}</time></dd></div>}
             </dl>
             {!payment.published && <p>El pago se completa en Supervielle. Continuar no confirma que el importe haya sido abonado.</p>}
             <form method="post" action={payment.submitUrl} onSubmit={(event) => {

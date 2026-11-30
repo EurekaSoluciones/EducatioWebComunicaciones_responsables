@@ -251,6 +251,33 @@ trait TestsSuperviellePayments
         Http::assertSentCount(2);
     }
 
+    public function test_supervielle_received_payment_shows_bank_amount_and_date_even_after_link_expiry(): void
+    {
+        $this->supervielleSettings();
+        $url = $this->fakeSupervielleSuccess();
+        $location = $this->prepareSupervielle('21,00');
+        $this->post($location)->assertRedirect($url);
+        $this->inertiaHome($location)->assertOk()->assertJsonPath('props.payment.receipt', null);
+        DB::table('web_supervielle_publications')->update([
+            'status' => 'IMPUTADO', 'bank_status' => 1,
+            'paid_amount' => '21.00', 'paid_at' => '2026-11-04 15:12:30', 'posted_at' => now(),
+        ]);
+        $this->travelTo(Carbon::parse('2026-11-06 12:00:00', 'America/Argentina/Buenos_Aires'));
+        $this->inertiaHome($location)->assertOk()
+            ->assertJsonPath('props.payment.paymentStatus', 'recorded')
+            ->assertJsonPath('props.payment.receipt.amount', 21)
+            ->assertJsonPath('props.payment.receipt.paidAt', '2026-11-04T15:12:30-03:00')
+            ->assertJsonPath('props.payment.error', null)
+            ->assertJsonPath('props.payment.canContinue', false);
+        $this->post($location)->assertRedirect($location);
+        // A later reversal/review must no longer display a received-payment summary.
+        DB::table('web_supervielle_publications')->update(['needs_review' => true]);
+        $this->inertiaHome($location)->assertOk()
+            ->assertJsonPath('props.payment.paymentStatus', 'review')
+            ->assertJsonPath('props.payment.receipt', null);
+        Http::assertSentCount(2);
+    }
+
     public function test_supervielle_return_with_unavailable_ledger_does_not_reopen_bank(): void
     {
         $this->supervielleSettings();

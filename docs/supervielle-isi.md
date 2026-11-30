@@ -142,6 +142,8 @@ Después de publicar, la pantalla del intento muestra «Ya generaste un enlace d
 
 El estado se lee de nuestra tabla, sin consultar APIBANK desde esta pantalla: `IMPUTADO` se presenta como pago registrado (consultar su estado en Mis pagos); aprobado/acreditado todavía pendiente se presenta como registro en proceso; una revisión requiere contactar a la institución. Estos casos, la falta de acceso al registro y el vencimiento impiden retomar el pago. El POST también verifica el estado para cubrir formularios viejos. Si aún no hay confirmación, se advierte que puede demorar y que se revisen los pagos antes de intentarlo nuevamente. Volver del banco nunca se interpreta como pago exitoso.
 
+Si el pago está `IMPUTADO` y sin revisión, al regresar se reemplaza la pantalla del enlace por **Recibimos tu pago**, con estudiante, importe efectivamente abonado (`paid_amount`) y fecha bancaria (`paid_at`, enviada con zona de Buenos Aires). Se oculta el vencimiento del enlace y no se ofrece retomar el pago. Se conservan **Ver mis pagos** y **Volver a cuenta corriente**. Un enlace vencido no muestra advertencia de vencimiento sobre un pago ya registrado. Los pendientes, errores o pagos en revisión no muestran esta confirmación.
+
 Se conserva la autorización por usuario/alumno y los logins de prueba. No se envían emails/SMS. Este cambio no agrega barrido ni modifica la duración existente del intento en caché: cuando deja de estar disponible, la ruta conserva su respuesta 410.
 
 ### Stored procedure e idempotencia
