@@ -23,23 +23,23 @@ class SupervielleTestSchema
             $table->string('student_id', 30);
             $table->decimal('amount', 12, 2);
             $table->date('due_date');
-            $table->timestamps();
-        });
-        Schema::create('web_supervielle_payments', function (Blueprint $table) {
-            $table->id();
-            $table->string('client', 30);
-            $table->string('agreement', 30);
-            $table->string('payment_id', 30);
-            $table->uuid('attempt_id');
-            $table->foreign('attempt_id')->references('attempt_id')->on('web_supervielle_publications');
-            $table->unsignedSmallInteger('bank_status');
-            $table->unsignedSmallInteger('payment_method');
-            $table->decimal('amount', 12, 2);
-            $table->dateTime('paid_at');
+            $table->string('payment_url', 2048)->nullable();
+            $table->dateTime('published_at')->nullable();
+            $table->string('status', 10)->default('PENDIENTE');
+            $table->string('payment_id', 30)->nullable();
+            $table->unsignedSmallInteger('bank_status')->nullable();
+            $table->unsignedSmallInteger('payment_method')->nullable();
+            $table->decimal('paid_amount', 12, 2)->nullable();
+            $table->dateTime('paid_at')->nullable();
             $table->dateTime('posted_at')->nullable();
             $table->boolean('needs_review')->default(false);
+            $table->dateTime('last_checked_at')->nullable();
+            $table->dateTime('last_successful_check_at')->nullable();
+            $table->dateTime('next_check_at')->nullable();
+            $table->string('last_error', 500)->nullable();
             $table->timestamps();
             $table->unique(['client', 'agreement', 'payment_id']);
+            $table->index(['status', 'next_check_at']);
         });
     }
 }

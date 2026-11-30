@@ -14,10 +14,12 @@ use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
 use Inertia\Response;
+use Throwable;
 
 class FamilySupervielleController extends FamilySentController
 {
@@ -115,17 +117,26 @@ class FamilySupervielleController extends FamilySentController
             // Persist before sending: a lost response/crashed worker must not trigger a second publication.
             $data['state'] = 'publishing';
             $this->save($data);
+            $store = app(SuperviellePublicationStore::class);
             try {
-                if (config('supervielle.webhook_enabled') && ! config('supervielle.webhook_log_only')) {
-                    app(SuperviellePublicationStore::class)->begin($data);
-                }
+                // Every publication is durable, regardless of webhook mode or availability.
+                $store->begin($data);
                 $result = $client->publish($data);
-                if (config('supervielle.webhook_enabled') && ! config('supervielle.webhook_log_only')) {
-                    app(SuperviellePublicationStore::class)->complete($data['id'], $result['hash']);
+                // Keep the known bank response in cache if the database update fails.
+                $data = array_merge($data, $result);
+                $this->save($data);
+                $store->complete($data['id'], $result['hash'], $result['url']);
+            } catch (Throwable $exception) {
+                $data['state'] = $exception instanceof SupervielleException && ! $exception->uncertain ? 'ready' : 'uncertain';
+                $data['error'] = $exception instanceof SupervielleException ? $exception->getMessage()
+                    : 'No pudimos registrar la solicitud de pago. Comunicate con la institución antes de generar otra.';
+                try {
+                    $store->failed($data['id'], $exception instanceof SupervielleException
+                        ? ($exception->uncertain ? 'publication_uncertain' : 'publication_failed') : 'publication_storage_failed');
+                } catch (Throwable) {
+                    // The database can be unavailable; preserve the attempt in cache and log only metadata.
                 }
-            } catch (SupervielleException $exception) {
-                $data['state'] = $exception->uncertain ? 'uncertain' : 'ready';
-                $data['error'] = $exception->getMessage();
+                Log::warning('Supervielle: publicación no completada', ['attempt_id' => $data['id'], 'exception_type' => get_class($exception)]);
                 $this->save($data);
 
                 return redirect()->route('family.supervielle.show', $attempt);

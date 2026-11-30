@@ -2,15 +2,18 @@
 
 namespace Tests\Support;
 
+use App\Support\SuperviellePublicationStore;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Schema;
 
 trait TestsSuperviellePayments
 {
     private function supervielleSettings(): void
     {
+        SupervielleTestSchema::create();
         config([
             'eureka.client_id' => 'isi', 'supervielle.enabled' => true,
             'supervielle.token_url' => 'https://bank.example/token',
@@ -256,6 +259,9 @@ trait TestsSuperviellePayments
         $this->post($location)->assertRedirect($location);
         $this->assertSame($location, $this->prepareSupervielle());
         $this->assertSame('uncertain', Cache::get('supervielle:isi:attempt:'.basename($location))['state']);
+        $this->assertSame('PENDIENTE', DB::table('web_supervielle_publications')->value('status'));
+        $this->assertSame('publication_uncertain', DB::table('web_supervielle_publications')->value('last_error'));
+        $this->assertNull(DB::table('web_supervielle_publications')->value('hash'));
     }
 
     public function test_supervielle_rejection_keeps_confirmation_and_hides_bank_response(): void
@@ -291,7 +297,6 @@ trait TestsSuperviellePayments
     public function test_supervielle_webhook_mode_persists_publication_before_redirecting(): void
     {
         $this->supervielleSettings();
-        SupervielleTestSchema::create();
         config(['supervielle.webhook_enabled' => true]);
         $url = $this->fakeSupervielleSuccess();
         $location = $this->prepareSupervielle();
@@ -301,6 +306,9 @@ trait TestsSuperviellePayments
         $this->assertSame('11111111-1111-4111-8111-111111111111', $record->hash);
         $this->assertSame('11', $record->student_id);
         $this->assertSame('123', $record->agreement);
+        $this->assertSame('PENDIENTE', $record->status);
+        $this->assertSame($url, $record->payment_url);
+        $this->assertNotNull($record->next_check_at);
         $this->post($location)->assertRedirect($url);
         $this->assertSame(1, DB::table('web_supervielle_publications')->count());
         Http::assertSentCount(2);
@@ -309,21 +317,24 @@ trait TestsSuperviellePayments
     public function test_supervielle_webhook_mode_requires_storage_before_calling_bank(): void
     {
         $this->supervielleSettings();
+        Schema::drop('web_supervielle_publications');
         config(['supervielle.webhook_enabled' => true]);
         $location = $this->prepareSupervielle();
-        $this->post($location)->assertStatus(500);
+        $this->post($location)->assertRedirect($location);
         Http::assertNothingSent();
-        $this->assertSame('publishing', Cache::get('supervielle:isi:attempt:'.basename($location))['state']);
+        $this->assertSame('uncertain', Cache::get('supervielle:isi:attempt:'.basename($location))['state']);
+        $this->inertiaHome($location)->assertOk()->assertJsonPath('props.payment.canContinue', false);
     }
 
-    public function test_supervielle_log_only_webhook_does_not_require_ledger_for_publication(): void
+    public function test_supervielle_log_only_also_persists_the_publication(): void
     {
         $this->supervielleSettings();
         config(['supervielle.webhook_enabled' => true, 'supervielle.webhook_log_only' => true]);
         $url = $this->fakeSupervielleSuccess();
         $location = $this->prepareSupervielle();
-        // No ledger tables exist; publication is simulated and sends no email/SMS.
         $this->post($location)->assertRedirect($url);
+        $this->assertSame('PENDIENTE', DB::table('web_supervielle_publications')->value('status'));
+        $this->assertSame($url, DB::table('web_supervielle_publications')->value('payment_url'));
         Http::assertSentCount(2);
         Http::assertSent(fn ($request) => $request->url() === 'https://bank.example/publication'
             && ! isset($request['mail']) && ! isset($request['celular']));
@@ -341,6 +352,24 @@ trait TestsSuperviellePayments
         } finally {
             $lock->release();
         }
+    }
+
+    public function test_supervielle_known_bank_response_is_preserved_when_database_completion_fails(): void
+    {
+        $this->supervielleSettings();
+        $this->partialMock(SuperviellePublicationStore::class)->shouldReceive('complete')
+            ->once()->andThrow(new \RuntimeException('PRIVATE storage error'));
+        $url = $this->fakeSupervielleSuccess();
+        $location = $this->prepareSupervielle();
+        $this->post($location)->assertRedirect($location);
+        $attempt = Cache::get('supervielle:isi:attempt:'.basename($location));
+        $this->assertSame('uncertain', $attempt['state']);
+        $this->assertSame($url, $attempt['url']);
+        $this->assertSame('11111111-1111-4111-8111-111111111111', $attempt['hash']);
+        $this->assertSame('publication_storage_failed', DB::table('web_supervielle_publications')->value('last_error'));
+        $this->inertiaHome($location)->assertOk()->assertJsonPath('props.payment.canContinue', false)->assertDontSee('PRIVATE');
+        $this->post($location)->assertRedirect($location);
+        Http::assertSentCount(2);
     }
 
     public function test_supervielle_does_not_publish_if_it_cannot_persist_the_sending_state(): void

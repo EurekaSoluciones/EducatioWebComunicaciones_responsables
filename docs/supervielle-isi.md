@@ -2,7 +2,7 @@
 
 **Recordatorio para retomar: NO ENVIAR EL EMAIL.** Generar únicamente el enlace de pago; omitir `mail` y mantener `celular` omitido (sin SMS), aunque aparezcan en ejemplos de curl o en el C# anterior. Recordar esta decisión al usuario al retomar. El webhook de pagos no implica enviar correos a las familias.
 
-Los botones web se habilitan por `EURE_MERCADO_PAGO`, `EURE_PAGOS_TIC` y `EURE_SUPERVIELLE` (`S`/`N`), independientemente del colegio. Esto reemplaza la selección fija inicial de Supervielle para ISI. Pueden coexistir los tres. Supervielle admite además la restricción por login descrita abajo. El webhook permite recepción solo log; la imputación sigue pendiente de conectar al stored procedure.
+Los botones web se habilitan por `EURE_MERCADO_PAGO`, `EURE_PAGOS_TIC` y `EURE_SUPERVIELLE` (`S`/`N`), independientemente del colegio. Esto reemplaza la selección fija inicial de Supervielle para ISI. Pueden coexistir los tres. Supervielle admite además la restricción por login descrita abajo. La versión del 30 de noviembre implementa consulta e imputación por webhook mediante `SP_WEB_CobroWeb`, manteniendo el modo solo log disponible. **Antes de publicar esta versión, instalar desde docentes la tabla de publicaciones**, necesaria también para generar botones en modo solo log. Ver la guía de activación al final.
 
 ## Pruebas restringidas por login (20 de noviembre de 2026)
 
@@ -53,6 +53,7 @@ Las referencias incluyen `cod_alumno`, `cod_responsable` y el UUID del intento. 
 - `EURE_SUPERVIELLE_TOKEN_URL`, `EURE_SUPERVIELLE_PUBLICACION_URL`: URLs del mismo ambiente del banco.
 - `EURE_SUPERVIELLE_USERNAME`, `PASSWORD`, `CLIENT_ID`, `CLIENT_SECRET`, `IBM_CLIENT_ID`: credenciales (todos con prefijo `EURE_SUPERVIELLE_`).
 - `EURE_SUPERVIELLE_CONVENIO`, `TIPO_PUBLICACION=Deuda`, `MODALIDAD=Cerrada`.
+- El convenio debe estar escrito como entero positivo sin ceros iniciales, espacios ni signos, dentro del rango entero de PHP. Se rechazan valores como `0012345` antes de pedir token o publicar; no se normalizan silenciosamente. Así el valor numérico enviado coincide con el texto guardado y comparado al consultar APIBANK. Esta validación no modifica filas existentes.
 - `EURE_SUPERVIELLE_FORWARDED_HOST`, `FORWARDED_FOR`: encabezados opcionales heredados de la configuración C#.
 - `EURE_SUPERVIELLE_SCOPE=boton-pago.publicar`, `TIMEOUT_SECONDS=30`, `VENCIMIENTO_DIAS=1`.
 - `EURE_SUPERVIELLE_CERT_PATH`, `KEY_PATH`, `KEY_PASSWORD`: certificado mTLS y clave privada, fuera del directorio público. Si se configura uno, deben estar disponibles ambos archivos. No se desactiva la validación TLS del servidor. El manual exige mTLS: la disponibilidad/instalación del certificado del convenio sigue pendiente de verificación real.
@@ -69,7 +70,7 @@ Verificación de la selección por parámetros del 9 de noviembre: las ocho comb
 
 Los intentos se almacenan en la caché del servidor hasta dos días después del vencimiento. Se comprueba el usuario propietario y su relación actual con el alumno en cada acceso. Importe y alumno de la publicación provienen del intento guardado, no de campos reenviados al confirmar.
 
-Un bloqueo atómico protege tanto la preparación como la publicación. El mismo usuario/alumno/importe/vencimiento reutiliza el intento: una segunda confirmación abre el enlace ya obtenido. No representa una nueva cuota ni un segundo pago. La caché debe ser persistente y compartida entre trabajadores (en este proyecto, `file`; si hay varios servidores, usar una caché común con locks). No vaciarla durante operaciones pendientes. Es protección temporal para iniciar pagos, no un registro contable durable; la futura conciliación necesita persistencia propia.
+Un bloqueo atómico protege tanto la preparación como la publicación. El mismo usuario/alumno/importe/vencimiento reutiliza el intento: una segunda confirmación abre el enlace ya obtenido. No representa una nueva cuota ni un segundo pago. La caché debe ser persistente y compartida entre trabajadores (en este proyecto, `file`; si hay varios servidores, usar una caché común con locks). No vaciarla durante operaciones pendientes. Esta protección temporal complementa el registro durable en `web_supervielle_publications`, incorporado el 30 de noviembre.
 
 Ante un 401 de publicación se renueva el token y se reintenta una vez. Ante cualquier error, el botón de continuar permanece visible pero deshabilitado, y el servidor impide reenviar el mismo intento, incluso si el error ocurrió al obtener el token. Esto también se aplica a intentos guardados antes de esta regla. Timeout, HTTP 5xx o respuesta exitosa incompleta/insegura dejan el intento indeterminado: no se repite la publicación automáticamente ni desde el mismo intento. Un proceso interrumpido después del envío queda en proceso y tampoco se reenvía. No se imprime la respuesta cruda del banco ni excepciones con credenciales.
 
@@ -95,83 +96,112 @@ Revisión posterior: el campo oculto `metodo` se modificaba directamente pero co
 
 El formulario está separado en `FamilyOnlinePayment.tsx` para verificar su HTML con React sin iniciar sesiones reales ni acceder al banco. Las pruebas se ejecutan con `node tests/js/payment-form.test.mjs`. La revisión interactiva de Chrome no pudo realizarse porque Computer Use no recibió aprobación de acceso.
 
-## Receptor de notificaciones
+## Circuito de imputación por webhook (30 de noviembre de 2026)
 
-### Modo solo log para pruebas (16 de noviembre)
+Esta sección reemplaza la preparación anterior de dos tablas y la política de respuestas de error. El usuario confirmó que APIBANK no reintenta los avisos. El controlador responde siempre HTTP 200; eso no prueba cobro, consulta exitosa ni imputación.
 
-Se preparó una alternativa para recibir avisos reales del banco mientras se completa la imputación. El usuario solicitó publicarla para pruebas. **El agente no realizó el despliegue ni cambió el `.env` del servidor**. No hay cambios de frontend ni dependencias nuevas en este ajuste.
+### Una tabla por botón
 
-Archivos de ejecución que deben llegar juntos al servidor mediante la publicación habitual:
+`web_supervielle_publications` registra cada intento antes del POST al banco, incluso si el webhook está deshabilitado o en modo solo log. La confirmación previa sigue en caché; el registro durable se crea cuando se solicita efectivamente publicar. Sin tabla disponible no se llama al banco.
 
-- `app/Http/Controllers/SupervielleWebhookController.php`
-- `app/Support/SupervielleWebhookLog.php`
-- `routes/api.php`
-- `app/Http/Controllers/FamilySupervielleController.php`
-- `config/supervielle.php`
-- `config/logging.php`
+| Campos | Significado |
+|---|---|
+| `attempt_id` | UUID propio, clave primaria; se envía como identificador a APIBANK y como `@Cadena` al SP. Nunca se regenera al recibir un webhook. |
+| `hash`, `payment_url`, `published_at` | Respuesta de publicación. Hash único y nullable hasta obtenerla. |
+| `client`, `agreement`, `student_id` | Institución, convenio y alumno. |
+| `amount`, `due_date` | Importe solicitado y vencimiento. |
+| `status` | Exclusivamente `PENDIENTE` o `IMPUTADO`. |
+| `payment_id`, `bank_status`, `payment_method`, `paid_amount`, `paid_at` | Datos verificados de APIBANK. Identidad de pago única por cliente/convenio. |
+| `posted_at` | Fecha de imputación confirmada. |
+| `last_checked_at`, `last_successful_check_at`, `next_check_at` | Seguimiento y preparación del futuro barrido. |
+| `needs_review`, `last_error` | Revisión manual y error controlado, sin cuerpos bancarios ni excepciones SQL crudas. |
+| `created_at`, `updated_at` | Auditoría de la fila. |
 
-En el `.env` del sitio ISI (`EURE_CLIENTE_ID=isi`):
+El borrador local está en `temp/migrations/2026_11_04_000001_create_supervielle_ledger.php`, excluido de Git, para trasladarlo a **docentes**. Reemplaza al borrador de dos tablas que no se había aplicado. Incluye índices únicos filtrados para permitir múltiples NULL en SQL Server y un índice por estado/próxima consulta. No hay migración desplegable en este repositorio. Si el esquema viejo llegó a instalarse por otro medio, hay que preparar una migración de adaptación en docentes; no borrar tablas con información.
+
+Los estados pendientes también abarcan fallos de publicación: una fila sin hash aún no permite consultar `/estado`. Una respuesta perdida se conserva como `publication_uncertain`; no se repite automáticamente el POST. Si se obtuvo hash/enlace pero falla su persistencia, permanecen en la caché del intento, la pantalla bloquea la continuación y requiere conciliación. No confundir ausencia de hash con ausencia de deuda en el banco.
+
+### Procesamiento
+
+1. El webhook registra la llegada, con `receipt_id` independiente del UUID contable.
+2. Solo procesa GET para ISI, con webhook habilitado y modo solo log apagado. Exige UUID válido para procesamiento; los smoke sin UUID siguen admitidos en modo solo log.
+3. Busca el hash en la tabla, dentro del convenio activo. Un hash desconocido se registra como `unknown_publication`; no se inventa alumno ni se imputa.
+4. Consulta `GET {publication_url}/{hash}/estado` con scope `boton-pago.consultar`. Verifica convenio, identificadores de alumno/UUID, importe de publicación y estructura de todos los pagos antes de imputar.
+5. Guarda el pago seleccionado y la consulta exitosa. Los importes y fechas usados por el SP provienen de APIBANK, no de la petición entrante.
+6. Ante aprobado (1) o acreditado (2), llama a `dbo.SP_WEB_CobroWeb`. Solo marca `IMPUTADO` cuando el SP termina correctamente.
+
+Se permite **una imputación por botón**. Más de un pago aprobado distinto requiere revisión, sin elegir uno silenciosamente. Pendiente (3) permanece PENDIENTE; reversado (4), anulado (5), importe discrepante o cambios incompatibles en el pago quedan con `needs_review=true`. No hay reversos contables automáticos. Si ya estaba IMPUTADO, conserva ese estado y señala la revisión. La revisión es explícita: no se libera automáticamente al recibir otro aviso.
+
+No se rechaza una publicación por estar vencida: el pago pudo hacerse antes y avisarse después. Las fechas bancarias sin zona se interpretan en Buenos Aires; las que traen offset se convierten a Buenos Aires. El SP recibe su fecha de pago con conversión SQL de estilo 121 a `smalldatetime` (con la precisión propia de ese tipo).
+
+### Stored procedure e idempotencia
+
+Firma aportada por el usuario:
+
+```sql
+dbo.SP_WEB_CobroWeb
+    @codAlumno int,
+    @fecha smalldatetime,
+    @Monto money,
+    @Cadena varchar(4000)
+```
+
+El SP consulta `RecibosWeb` por alumno y `cadena LIKE '%' + @Cadena + '%'`; si ya existe recibo retorna normalmente, de lo contrario inserta. El adaptador envía cuatro parámetros enlazados, con el `attempt_id` de 36 caracteres en `@Cadena`, sin agregar el receipt_id del webhook. Una ejecución normal, incluido el duplicado, es éxito; errores SQL abortan la imputación.
+
+El SELECT y el INSERT del SP no son por sí solos un control atómico. Nuestro procesador usa un lock de caché por hash para evitar consultas simultáneas y, como protección en SQL, una transacción corta con `lockForUpdate` de la publicación, relectura de estado, llamada al SP y marca IMPUTADO en la misma conexión. Laravel traduce el bloqueo SQL Server a `rowlock, updlock, holdlock`. No mantiene la transacción durante la llamada HTTP ni reintenta automáticamente la transacción. El SP suministrado no confirma la transacción exterior.
+
+Si falla el SP o la marca IMPUTADO, la transacción revierte ambos, pero los datos bancarios guardados previamente permanecen en la fila PENDIENTE. Se conserva la etapa del error y una fecha de próxima consulta. Si ya había un recibo con ese UUID y la fila seguía pendiente, el SP retorna sin insertar otro y se completa la marca. No se cambia el SP, RecibosWeb ni sus índices.
+
+### Respuesta y registro
+
+Todas las respuestas generadas por el controlador son **HTTP 200**, incluso ante hash desconocido, deshabilitación, método incorrecto, fallo de APIBANK, base, SP o log. No se interpretan como confirmación de imputación.
+
+El modo solo log conserva `status=success` y `receipt_id`. En procesamiento el JSON informa `status=received`, `receipt_id` y un resultado: `posted`, `already_posted`, `pending`, `needs_review`, `unknown_publication`, `busy`, `ignored` o `processing_failed`. Los resultados también quedan en el log, correlacionados por receipt_id. Si el archivo dedicado falla se intenta un aviso en el log general; no se impide el procesamiento por un fallo del logger.
+
+Archivo diario: `storage/logs/supervielle-webhook-AAAA-MM-DD.log`, retención 60 días, separador de 80 guiones. Guarda método, IP, hash limitado, fecha, modo, `http_status=200`, resultado y, cuando corresponde, `validation_status` con la causa de descarte. Conserva el filtrado de datos sensibles de query/cuerpo y la lista limitada de headers. Authorization, cookies, archivos y cuerpos crudos no se registran. Los campos `payment_verified=false` y `payment_posted=false` de la entrada inicial describen la llegada antes de procesar; el resultado posterior y la tabla indican qué ocurrió.
+
+**Límite del 200:** las solicitudes detenidas antes del controlador por Nginx/Apache, PHP, CORS, mantenimiento, tamaño máximo o middleware/límite API pueden tener otra respuesta. Se mantienen esas protecciones y se investigan en los logs correspondientes. No se exige sesión familiar; no aplican los logins permitidos del botón al webhook.
+
+### Barrido e históricos
+
+**No se implementó scheduler, job de barrido ni reintento automático.** `next_check_at` e índice quedan preparados. Un pendiente consultable se programa tentativamente a cinco minutos; filas sin hash, con revisión manual o ya imputadas no se consideran listas para un barrido automático. La periodicidad definitiva y el proceso quedan para otra etapa.
+
+Como el banco no reintenta, devolver 200 ante una falla no garantiza su recuperación. Por ahora deben revisarse pendientes/errores y reprocesar controladamente el mismo hash una vez corregida la causa. Repetirlo con procesamiento habilitado puede imputar un cobro real; debe hacerse solo para una publicación verificada. Si SQL/logs estaban totalmente caídos, también hay que reconciliar contra el banco.
+
+Las publicaciones creadas antes de este cambio, en modo solo log, no quedaron en esta tabla y no se importan automáticamente desde la caché. Activar el modo completo no recupera sus datos ni los avisos pasados. Requieren conciliación e incorporación validada antes de procesarlas; no volver a publicar la deuda para solucionar esa ausencia.
+
+### Activación por el usuario
+
+1. Trasladar y aplicar la migración de una tabla desde **docentes**, en la base correspondiente. Verificar la existencia/permisos de `dbo.SP_WEB_CobroWeb` y su implementación aportada. No ejecutar migraciones desde este repositorio.
+2. Publicar juntos los cambios de `FamilySupervielleController`, `SuperviellePublicationStore`, `SupervielleWebhookController`, `SupervielleWebhookProcessor`, `SuperviellePaymentPoster` y sus dependencias existentes.
+3. Para recepción y prueba del registro se puede mantener `WEBHOOK_LOG_ONLY=true`. Con el código nuevo, generar botones ya requiere la tabla en cualquier modo.
+4. Cuando corresponda habilitar imputación, configurar:
 
 ```dotenv
+EURE_SUPERVIELLE=S
+EURE_SUPERVIELLE_TEST_MODE=true
+EURE_SUPERVIELLE_TEST_LOGINS=29648818
 EURE_SUPERVIELLE_WEBHOOK_ENABLED=true
-EURE_SUPERVIELLE_WEBHOOK_LOG_ONLY=true
+EURE_SUPERVIELLE_WEBHOOK_LOG_ONLY=false
+EURE_SUPERVIELLE_CONSULT_SCOPE=boton-pago.consultar
 ```
 
-Después de publicar esos archivos y editar el `.env`, ejecutar desde la raíz de la aplicación del servidor:
+Conservar URLs/credenciales reales del convenio y CA propia del servidor. Ejecutar `php artisan config:cache` dentro del despliegue habitual. No vaciar la caché de intentos pendientes. No hace falta build de frontend para este cambio.
 
-```sh
-php artisan config:cache
-php artisan route:cache
-```
-
-No ejecutar migraciones para este modo. El botón sigue gobernado por `EURE_SUPERVIELLE`; recibir avisos no lo habilita. Si se generan publicaciones desde el botón con este modo activo, tampoco se accede a las tablas nuevas. Se conserva la omisión de `mail` y `celular`.
-
-URL a registrar con Supervielle, método GET:
+URL registrada (GET):
 
 ```text
 https://colegioisi.educatio.ar/api/tercerizados-cobranza/supervielle/notificacion-pago/{{hash}}
 ```
 
-Actualización del 20 de noviembre: en modo solo log **no se exige UUID**. Se acepta GET con cualquier identificador, como `/una`, o sin identificador. No se comprueba su existencia ni la autenticidad del emisor o del pago. El receptor responde 200 solo después de escribir: `status=success`, mensaje de recepción para pruebas y `receipt_id` para correlacionar respuesta y log. Cada repetición se registra con un nuevo identificador. Si no puede escribir, responde 503. Receptor desactivado devuelve 503, cliente distinto de ISI 404 y métodos distintos de GET (incluido HEAD) 405; estos rechazos también quedan registrados. El procesamiento contable conserva la validación UUID (400 si falta o es inválido). Se conserva la política sin caché y el límite API existente.
+Para comprobar el circuito real, generar un botón nuevo permitido, verificar su fila PENDIENTE/hash/enlace y, después del pago, correlacionar el webhook, consulta y fila IMPUTADO con RecibosWeb. La duplicación del aviso no debe generar otro recibo. Un smoke `/una` verifica recepción/log únicamente; en modo completo se ignora para imputación.
 
-Archivo diario: `storage/logs/supervielle-webhook-AAAA-MM-DD.log`, retención 60 días y separador de 80 guiones entre entradas. El usuario de PHP debe poder escribir en `storage/logs`. Contenido: fecha con zona horaria, `receipt_id`, método, cliente, identificador recibido (sin cambiar mayúsculas), IP, modo, resultado y estado HTTP previsto, `payment_verified=false` y `payment_posted=false`. También se registran User-Agent, Content-Type, Content-Length, parámetros de consulta y cuerpo JSON/formulario filtrados. Campos de credenciales, tokens, emails, celulares y tarjetas se reemplazan por `[REDACTED]`; los demás encabezados (incluidos Authorization y Cookie), archivos y cuerpos sin estructura se omiten. Se limitan consulta/cuerpo a 16 KiB para su registro, strings a 2048 caracteres y estructuras a 5 niveles y 50 entradas por nivel. Los valores recibidos son datos no confiables: no acreditan identidad del banco. En modo solo log no se envían datos al banco ni se ejecutan procedimientos. En procesamiento completo la entrada registra la llegada, antes de la consulta/imputación (`pending_processing`, sin estado HTTP final); no acredita el resultado contable.
+El agente no aplicó migraciones, no modificó el SP ni bases compartidas, no realizó cobros ni desplegó. El `.env` local y el bloque de producción temporal conservan el modo solo log; la activación queda a cargo del usuario.
 
-Este log cubre las solicitudes que llegan al controlador, incluso sus rechazos. Los rechazos previos de Nginx/Apache, WAF, tamaño máximo, CORS o middleware/límite API deben buscarse en los logs de esas capas; no se desactivan esas protecciones. En un servidor con shell POSIX, se pueden seguir las llamadas con:
+### Validación
 
-```sh
-tail -f storage/logs/supervielle-webhook-*.log
-```
+Verificación del 30 de noviembre: **178 pruebas PHP y 2554 comprobaciones aprobadas**, Pint aprobado y sintaxis del borrador de migración verificada. Las pruebas fuerzan la disponibilidad del botón independientemente del `.env` local. Se cubre también la representación en mayúsculas de UUID que puede devolver SQL Server.
 
-Validación local de la ampliación del diagnóstico: 16 pruebas y 171 comprobaciones aprobadas. Incluye smoke sin UUID/sin hash, registro de rechazos, filtrado de datos sensibles, límites de cuerpo, fallo de escritura y regresión del procesamiento contable con banco simulado y SQLite en memoria. No se llamó al banco ni al sitio de producción.
+Las pruebas locales usan SQLite en memoria, un SP simulado con la lógica suministrada y respuestas de APIBANK basadas en el manual. Verifican persistencia aun con webhook apagado/solo log, pago aprobado/acreditado, duplicados, recuperación con mismo UUID, rollback de recibo/marca, pendiente, reversos, importes discrepantes, múltiples pagos, error bancario, hash desconocido, bloqueo y respuesta 200 incluso si falla el log. El adaptador SQL se comprueba con los parámetros exactos; no se ejecuta el SP real.
 
-Una prueba manual de recepción, después de publicar y habilitar este modo, puede usar `/una`; **solo confirma conectividad y escritura del log**, no una entrega auténtica del banco:
-
-```sh
-curl -i 'https://colegioisi.educatio.ar/api/tercerizados-cobranza/supervielle/notificacion-pago/una'
-```
-
-El 200 confirma recepción, no cobro ni imputación. Los avisos reconocidos durante estas pruebas no se reprocesan automáticamente al cambiar de modo; el banco puede dejar de reintentarlos. Para imputarlos después habrá que consultar sus hashes/rendiciones y conciliarlos. No cambiar `EURE_SUPERVIELLE_WEBHOOK_LOG_ONLY` a `false` hasta instalar las tablas y conectar/verificar el stored procedure. La sección siguiente describe ese procesamiento futuro.
-
-Validación local del modo solo log: 39 pruebas de Supervielle, 427 comprobaciones aprobadas; Pint de los archivos revisados y sintaxis de logging aprobados. Se comprobó escritura real del archivo diario con hashes ficticios, llamadas repetidas, fallo de escritura (503), ausencia de SQL y HTTP saliente en recepción, filtrado de secretos y publicación simulada sin tablas en modo solo log. No se llamó al endpoint publicado ni al banco; no se ejecutó un despliegue.
-
-Contrato del manual suministrado: página 12 (consulta del estado), 16 (estados y medios), 17–18 (callback GET, hash y respuesta 200). Ruta preparada:
-
-```text
-GET /api/tercerizados-cobranza/supervielle/notificacion-pago/{hash}
-```
-
-No requiere sesión familiar. Solo funciona para ISI, con `EURE_SUPERVIELLE_WEBHOOK_ENABLED=true`. Permanece desactivado por defecto; el entorno local está habilitado en modo solo log según la configuración de pruebas anterior. Es independiente del flag del botón y de la lista de logins: detener nuevas publicaciones no debe impedir recibir avisos de pagos anteriores. HEAD no procesa pagos. Todas las respuestas llevan `Cache-Control: no-store`; el alojamiento/CDN también debe excluir esta ruta de caché. Conserva el límite API existente de 60 solicitudes/minuto por IP, a revisar con el volumen y reintentos acordados con el banco.
-
-El receptor verifica que el hash esté registrado para el convenio activo. Después consulta `GET {publication_url}/{hash}/estado`, usando un token con `EURE_SUPERVIELLE_CONSULT_SCOPE=boton-pago.consultar`. No usa importes ni estados enviados por quien invoca el callback. Comprueba convenio, alumno, UUID e importe contra el registro propio. El manual no describe una firma del callback; la verificación efectiva del pago se realiza mediante consulta autenticada al banco. La configuración de la URL y cualquier autenticación adicional quedan pendientes de respuesta de Supervielle.
-
-Las migraciones se gestionan en el módulo docentes. El archivo `2026_11_04_000001_create_supervielle_ledger.php` se retiró de `database/migrations/` y se conserva localmente en `temp/migrations/`, excluido de Git, para trasladarlo a ese módulo. Define `web_supervielle_publications` y `web_supervielle_payments`; **no fue aplicado a la base compartida ni trasladado al módulo docentes por el agente**. Las pruebas usan `tests/Support/SupervielleTestSchema.php`, que solo admite SQLite en memoria y no depende del archivo temporal. Al habilitar procesamiento completo (webhook activo y modo solo log desactivado), el flujo del botón guarda el intento antes de llamar al banco y asocia el hash recibido antes de redirigir. Si falla la persistencia, no se reenvía automáticamente la publicación. Si el banco publicó pero no se logró guardar el hash, el intento debe reconciliarse manualmente con el banco; no debe crearse otro para resolverlo. Las publicaciones anteriores a esta función no se importan automáticamente desde la caché.
-
-Los avisos repetidos se controlan con una clave única por cliente, convenio e `id_pago`, una transacción y bloqueo de la publicación. Estados 1 (aprobado) y 2 (acreditado) pasan a imputación una sola vez; pasar de 1 a 2 no produce otro cobro. Estado 3 (pendiente) se guarda sin imputar. Estados 4 (reversado), 5 (anulado) e importes diferentes del solicitado se guardan con `needs_review=true`, sin hacer ajustes contables automáticos. Esta revisión todavía no tiene una pantalla ni un aviso al operador; debe definirse antes de activar el circuito completo. Fechas del banco sin zona se interpretan en Buenos Aires, pendiente de confirmación con el banco.
-
-El adaptador `SuperviellePaymentPoster::post()` recibe la publicación (alumno, convenio, hash, UUID) y el pago normalizado (ID bancario, estado, medio, importe decimal y fecha). **Todavía no ejecuta un stored procedure**: falla explícitamente hasta recibir su nombre y contrato. La futura llamada debe usar la misma conexión y transacción que el registro de pagos, informar errores y no confirmar por su cuenta la transacción exterior. Así un fallo revierte tanto el cobro como su marca de imputación. El SP también debe controlar el ID bancario para integrarse con cualquier otro proceso de cobranza.
-
-La respuesta es 200 solo al completar el tratamiento (incluyendo pagos pendientes o guardados para revisión). Hash inválido/desconocido devuelve 400; fallo bancario, de base o de imputación devuelve 503 para que el banco reintente. No se reconoce como procesado un cobro que falló. El manual indica que los reintentos se agotan: queda pendiente una tarea de conciliación con rendiciones para recuperar notificaciones perdidas, además del alta de la URL, instalación de tablas y conexión al SP.
-
-Pruebas aisladas: receptor con SQLite en memoria y respuestas basadas en el esquema del manual; cliente HTTP contra servidor PHP local con credenciales ficticias. Cubren repetición, transición aprobado/acreditado, pendiente/aprobado, reversos, importes discrepantes, fallo con rollback, hash desconocido, estado inesperado, persistencia de publicaciones y renovación del token de consulta. No prueban concurrencia real de SQL Server, el contrato del SP ni entregas del banco. Las rutas móviles y receptores existentes de MP/PTIC se conservaron; se agregó únicamente la ruta nueva.
-
-Verificación de esta preparación: suite PHP completa aprobada, **152 pruebas y 2137 comprobaciones**; Pint aprobado para los archivos PHP nuevos/modificados de Supervielle. No se ejecutaron migraciones fuera de SQLite de pruebas, llamadas al banco, imputaciones reales ni despliegues.
+Esto no valida concurrencia real, permisos, triggers ni comportamiento del driver en SQL Server. Tampoco constituye una prueba real del banco o de la app móvil. No se modificaron contratos, rutas ni vistas móviles ni medios de pago de otros proveedores.

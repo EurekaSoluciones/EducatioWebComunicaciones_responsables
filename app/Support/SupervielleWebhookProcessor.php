@@ -3,77 +3,163 @@
 namespace App\Support;
 
 use Carbon\CarbonImmutable;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use RuntimeException;
+use Throwable;
 
 class SupervielleWebhookProcessor
 {
     public function __construct(private SupervielleClient $client, private SuperviellePaymentPoster $poster) {}
 
-    public function process(string $hash): bool
+    public function process(string $hash): string
     {
-        // Serialize callbacks for one publication, including the bank read, so snapshots cannot overtake each other.
-        // No transaction retries: the future stored procedure must participate in this same transaction.
-        return DB::transaction(function () use ($hash) {
+        if (! Str::isUuid($hash)) {
+            return 'invalid_hash';
+        }
+        $hash = strtolower($hash);
+        // A shared cache serializes callers; the SP remains the final duplicate-payment guard.
+        $lock = Cache::lock('supervielle:isi:webhook:'.$hash, 600);
+        if (! $lock->get()) {
+            return 'busy';
+        }
+        $publication = null;
+        $stage = 'lookup';
+        try {
             $publication = DB::table('web_supervielle_publications')->where('hash', strtolower($hash))
                 ->where('client', 'isi')->where('agreement', (string) config('supervielle.agreement'))
-                ->lockForUpdate()->first();
+                ->first();
             if (! $publication) {
-                return false;
+                return 'unknown_publication';
             }
+            $stage = 'bank_query';
+            $this->update($publication, ['last_checked_at' => now()]);
             $state = $this->client->publicationStatus($hash);
+            $stage = 'bank_validation';
             $identifiers = $state['identificadores'] ?? null;
             if ((string) ($state['convenio'] ?? '') !== $publication->agreement
                 || ! is_array($identifiers)
                 || ! in_array('cod_alumno|'.$publication->student_id, $identifiers, true)
-                || ! in_array('uuid|'.$publication->attempt_id, $identifiers, true)
+                || ! in_array('uuid|'.strtolower($publication->attempt_id), $identifiers, true)
                 || $this->amount($state['importe1'] ?? null) !== $this->amount($publication->amount)
                 || ! isset($state['pagos']) || ! is_array($state['pagos']) || ! array_is_list($state['pagos'])) {
                 throw new RuntimeException('El estado del banco no corresponde a la publicación registrada.');
             }
 
-            $seen = [];
+            $payments = [];
             foreach ($state['pagos'] as $raw) {
                 $payment = $this->payment($raw);
-                if (isset($seen[$payment['payment_id']])) {
+                if (isset($payments[$payment['payment_id']])) {
                     throw new RuntimeException('El banco devolvió identificadores de pago repetidos.');
                 }
-                $seen[$payment['payment_id']] = true;
-                $this->record($publication, $payment);
+                $payments[$payment['payment_id']] = $payment;
+            }
+            $this->update($publication, ['last_successful_check_at' => now()]);
+            $approved = array_filter($payments, fn (array $payment) => in_array($payment['bank_status'], [1, 2], true));
+            if (count($approved) > 1) {
+                return $this->review($publication, 'multiple_approved_payments');
+            }
+            // Once an approved payment is bound to the row, never silently replace its identity.
+            $bound = $publication->payment_id !== null
+                && ($publication->status === 'IMPUTADO' || in_array((int) $publication->bank_status, [1, 2], true));
+            if ($bound) {
+                if (! isset($payments[$publication->payment_id])
+                    || ($approved && (string) array_key_first($approved) !== $publication->payment_id)) {
+                    return $this->review($publication, 'payment_identity_changed');
+                }
+                $payment = $payments[$publication->payment_id];
+                if ($payment['amount'] !== $this->amount($publication->paid_amount)
+                    || $payment['paid_at'] !== CarbonImmutable::parse($publication->paid_at)->format('Y-m-d H:i:s')
+                    || $payment['payment_method'] !== (int) $publication->payment_method) {
+                    return $this->review($publication, 'payment_details_changed');
+                }
+            } else {
+                $payment = $approved ? reset($approved) : (count($payments) === 1 ? reset($payments) : null);
+            }
+            if ($payment === null) {
+                if ($publication->needs_review) {
+                    return $this->review($publication, 'manual_review_required');
+                }
+                $this->update($publication, ['next_check_at' => now()->addMinutes(5), 'last_error' => null]);
+
+                return 'pending';
+            }
+            $stage = 'payment_storage';
+            // Commit verified bank data before the SP, so an SP failure remains diagnosable/recoverable.
+            $this->update($publication, [
+                'payment_id' => $payment['payment_id'], 'bank_status' => $payment['bank_status'],
+                'payment_method' => $payment['payment_method'], 'paid_amount' => $payment['amount'],
+                'paid_at' => $payment['paid_at'],
+            ]);
+            if (in_array($payment['bank_status'], [4, 5], true) || $payment['amount'] !== $this->amount($publication->amount)) {
+                return $this->review($publication, 'reversed_cancelled_or_amount_mismatch');
+            }
+            if ($publication->needs_review) {
+                return $this->review($publication, 'manual_review_required');
+            }
+            if ($publication->status === 'IMPUTADO') {
+                $this->update($publication, ['last_error' => null, 'next_check_at' => null]);
+
+                return 'already_posted';
+            }
+            if (! in_array($payment['bank_status'], [1, 2], true)) {
+                $this->update($publication, ['last_error' => null, 'next_check_at' => now()->addMinutes(5)]);
+
+                return 'pending';
             }
 
-            return true;
-        });
+            // The supplied SP uses SELECT then INSERT. Serialize its execution on the publication
+            // across workers/servers, even if the cache lock expires. No automatic transaction retry.
+            return DB::transaction(function () use ($publication, $payment, &$stage) {
+                $current = DB::table('web_supervielle_publications')->where('attempt_id', $publication->attempt_id)
+                    ->lockForUpdate()->first();
+                if ($current?->status === 'IMPUTADO') {
+                    return 'already_posted';
+                }
+                if (! $current || $current->needs_review || $current->payment_id !== $payment['payment_id']
+                    || (int) $current->bank_status !== $payment['bank_status']
+                    || $this->amount($current->paid_amount) !== $payment['amount']) {
+                    throw new RuntimeException('Los datos del pago cambiaron durante su procesamiento.');
+                }
+                $stage = 'stored_procedure';
+                $this->poster->post($current, $payment);
+                $stage = 'posting_marker';
+                $this->update($current, ['status' => 'IMPUTADO', 'posted_at' => now(), 'last_error' => null, 'next_check_at' => null]);
+
+                return 'posted';
+            });
+        } catch (Throwable $exception) {
+            if ($publication !== null) {
+                try {
+                    $this->update($publication, [
+                        'last_error' => $stage.': '.class_basename($exception),
+                        'next_check_at' => $publication->status === 'IMPUTADO' ? null : now()->addMinutes(5),
+                    ]);
+                } catch (Throwable) {
+                    // If SQL is unavailable, the controller still logs the failure and acknowledges reception.
+                }
+            }
+            throw $exception;
+        } finally {
+            $lock->release();
+        }
     }
 
-    private function record(object $publication, array $payment): void
+    private function update(object $publication, array $values): void
     {
-        $identity = ['client' => 'isi', 'agreement' => $publication->agreement, 'payment_id' => $payment['payment_id']];
-        $query = DB::table('web_supervielle_payments')->where($identity);
-        $existing = (clone $query)->lockForUpdate()->first();
-        if ($existing && ($existing->attempt_id !== $publication->attempt_id
-            || ($existing->posted_at && ($this->amount($existing->amount) !== $payment['amount']
-            || CarbonImmutable::parse($existing->paid_at)->format('Y-m-d H:i:s') !== $payment['paid_at']
-            || (int) $existing->payment_method !== $payment['payment_method'])))) {
-            throw new RuntimeException('El identificador del pago tiene datos inconsistentes.');
+        $count = DB::table('web_supervielle_publications')->where('attempt_id', $publication->attempt_id)
+            ->update($values + ['updated_at' => now()]);
+        if ($count !== 1) {
+            throw new RuntimeException('No se pudo actualizar la publicación.');
         }
-        $review = (bool) ($existing->needs_review ?? false)
-            || in_array($payment['bank_status'], [4, 5], true)
-            || $payment['amount'] !== $this->amount($publication->amount);
-        $postedAt = $existing->posted_at ?? null;
-        if (! $postedAt && ! $review && in_array($payment['bank_status'], [1, 2], true)) {
-            $this->poster->post($publication, $payment);
-            $postedAt = now();
-        }
-        $values = array_merge($payment, [
-            'attempt_id' => $publication->attempt_id, 'needs_review' => $review,
-            'posted_at' => $postedAt, 'updated_at' => now(),
-        ]);
-        if ($existing) {
-            $query->update($values);
-        } else {
-            DB::table('web_supervielle_payments')->insert(array_merge($identity, $values, ['created_at' => now()]));
-        }
+    }
+
+    private function review(object $publication, string $reason): string
+    {
+        $this->update($publication, ['needs_review' => true, 'last_error' => $reason, 'next_check_at' => null]);
+
+        return 'needs_review';
     }
 
     private function payment(mixed $raw): array
