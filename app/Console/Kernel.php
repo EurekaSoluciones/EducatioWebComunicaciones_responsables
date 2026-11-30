@@ -13,7 +13,7 @@ class Kernel extends ConsoleKernel
      */
     protected function schedule(Schedule $schedule): void
     {
-        $schedule->command('supervielle:conciliar')->everyFiveMinutes()
+        $schedule->command('supervielle:conciliar')->cron('*/20 * * * *')
             ->withoutOverlapping(60)->when(fn () => ReconcileSuperviellePayments::enabled());
     }
 

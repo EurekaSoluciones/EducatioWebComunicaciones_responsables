@@ -128,7 +128,7 @@ class SupervielleReconciliationTest extends TestCase
             }
             parse_str(parse_url($request->url(), PHP_URL_QUERY), $query);
 
-            return $query === ['fecha_desde' => '2026-11-27', 'fecha_hasta' => '2026-11-30', 'page' => '3', 'count' => '50'];
+            return $query === ['fecha_desde' => '2026-11-27', 'fecha_hasta' => '2026-12-01', 'page' => '3', 'count' => '50'];
         });
         $this->artisan('supervielle:conciliar')->assertSuccessful();
         $this->getJson(route('supervielle.webhook', ['hash' => self::HASH]))->assertOk()->assertJsonPath('result', 'already_posted');
@@ -141,6 +141,7 @@ class SupervielleReconciliationTest extends TestCase
         $this->bank([1 => [
             $this->row(self::OTHER, '2026-11-27T13:39:59'),
             $this->row(self::OTHER, '2026-11-30T13:40:01'),
+            $this->row(self::OTHER, '2026-12-01T00:00:00'),
             $this->row(self::HASH, '2026-11-27T16:40:00Z'),
         ]]);
         $this->artisan('supervielle:conciliar')->assertSuccessful();
@@ -358,11 +359,11 @@ class SupervielleReconciliationTest extends TestCase
         $this->assertCount(2, Http::recorded(fn ($request) => str_ends_with($request->url(), '/estado')));
     }
 
-    public function test_schedule_runs_every_five_minutes_with_guards_and_overlap_protection(): void
+    public function test_schedule_runs_every_twenty_minutes_with_guards_and_overlap_protection(): void
     {
         $event = collect(app(Schedule::class)->events())->first(fn ($event) => str_contains($event->command ?? '', 'supervielle:conciliar'));
         $this->assertNotNull($event);
-        $this->assertSame('*/5 * * * *', $event->expression);
+        $this->assertSame('*/20 * * * *', $event->expression);
         $this->assertTrue($event->withoutOverlapping);
         $this->assertTrue(ReconcileSuperviellePayments::enabled());
         $this->assertTrue($event->filtersPass(app()));

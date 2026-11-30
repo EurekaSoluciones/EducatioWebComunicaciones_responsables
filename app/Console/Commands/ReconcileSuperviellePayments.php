@@ -67,7 +67,8 @@ class ReconcileSuperviellePayments extends Command
                 if ($page > 1000 || microtime(true) >= $renditionDeadline) {
                     throw new RuntimeException('reconciliation_limit');
                 }
-                $rows = $client->paymentsPage($from->toDateString(), $until->toDateString(), $page, 50);
+                // Widen the bank's date-only upper bound; the exact local window remains unchanged.
+                $rows = $client->paymentsPage($from->toDateString(), $until->addDay()->toDateString(), $page, 50);
                 $counts['pages']++;
                 if ($rows === []) {
                     break;
